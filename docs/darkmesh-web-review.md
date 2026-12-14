@@ -1,13 +1,26 @@
 # DarkMesh Web · confronto per la revisione
 
-Base [main al commit 626b58a](https://github.com/arkanet/DMDash/commit/626b58a9f22e522721fc177775a58e0b86a15a6e). Le due versioni usano gli stessi tre profili di esempio, lo stesso tema scuro e la lingua italiana. Nomi, indirizzi e traffico radio nelle schermate sono simulati.
+Base [main al commit 626b58a](https://github.com/arkanet/DMDash/commit/626b58a9f22e522721fc177775a58e0b86a15a6e). Le schermate usano il tema scuro e la lingua italiana. Profili, porte seriali, volumi USB e traffico radio sono simulati. I file applicativi provengono dalle release reali. [Apri la preview del branch](https://dmdash-git-upgrade-darkmesh-web-4rkanet.vercel.app/).
 
 ## Home
 
-| Vista | Prima | Branch di aggiornamento |
-| --- | --- | --- |
-| Desktop, 1280 px | ![Home desktop originale](darkmesh-web/base1280.png) | ![Nuova home desktop](darkmesh-web/web1280.png) |
-| Mobile, 390 px | ![Home mobile originale](darkmesh-web/base390.png) | ![Nuova home mobile](darkmesh-web/web390.png) |
+Ogni destinazione ha un pulsante rosso dedicato nello stile di **Aggiungi connessione**. I nove pulsanti vanno a capo su mobile. Il flasher si apre nella sezione Strumenti.
+
+| Prima versione della PR | Versione attuale |
+| --- | --- |
+| ![Home desktop con link testuali](darkmesh-web/web1280.png) | ![Home con nove pulsanti](darkmesh-web/buttons1280.png) |
+| ![Link su mobile](darkmesh-web/web390.png) | ![Pulsanti su mobile](darkmesh-web/buttons390.png) |
+
+<details>
+<summary>Home senza radio salvate e confronto con main</summary>
+
+![Nessuna radio salvata](darkmesh-web/empty.png)
+
+| main a 1280 px | main a 390 px |
+| --- | --- |
+| ![Desktop originale](darkmesh-web/base1280.png) | ![Mobile originale](darkmesh-web/base390.png) |
+
+</details>
 
 | Area | Cosa verificare |
 | --- | --- |
@@ -31,22 +44,57 @@ L'adattamento dei flussi [Android](https://github.com/meshtastic/Meshtastic-Andr
 
 ## Web Flasher
 
-![Preparazione del firmware Heltec V4](darkmesh-web/flasher.png)
+| Prima versione della PR | Versione attuale |
+| --- | --- |
+| ![Aggiornamento ESP32](darkmesh-web/flasher.png) | ![BIN Heltec V4 trascinato nella pagina](darkmesh-web/drop.png) |
+| **XIAO nRF52840** rilevato sulla porta USB | **RAK4631** selezionato dal volume UF2 |
+| ![Rilevamento USB e ingresso in DFU](darkmesh-web/usb.png) | ![Board-ID, SoftDevice e copia UF2](darkmesh-web/nrf.png) |
 
-- **Sorgente** — Il catalogo usa le [release DarkMesh](https://github.com/emp3r0r7/DarkMesh-Firmware/releases) consultate dal [sito firmware](https://emp3r0r7.github.io/DarkMesh-Firmware/). Selezionare scheda e versione. Il server Vite o Vercel scarica lo ZIP attraverso `/api/firmware`. Su hosting statico usare **Download ZIP** e aprire il file in locale. Il catalogo può includere schede prive di un BIN ESP32 compatibile.
-- **Controlli** — Con una release selezionata vengono verificati dimensione e SHA-256 dello ZIP. Per il BIN applicativo si verificano formato e hash incorporato. Per file locali senza catalogo verificare separatamente la provenienza. Il controllo del chip non distingue schede diverse con lo stesso SoC.
-- **Aggiornamento** — Salvare prima configurazione e chiavi. Usare Chrome o Edge desktop via HTTPS o localhost. Liberare la porta USB, verificare modello e revisione, poi confermare. Sono gestiti ESP32, S2, S3, C3 e C6 con partizione OTA_0 non cifrata a `0x10000` e spazio sufficiente. La scrittura risparmia le altre partizioni e viene riletta per il confronto SHA-256. Verificare anche la versione dopo il riavvio.
-- **Limiti** — Niente installazione iniziale, cancellazione totale, immagini factory, filesystem o UF2 nel flusso integrato. Per gli altri casi seguire le istruzioni della scheda e del firmware scelto. Sono disponibili collegamenti al [flasher Meshtastic](https://flasher.meshtastic.org/) e ai due progetti firmware. Riferimenti tecnici [DarkMesh 2.7.26-darkmesh](https://github.com/emp3r0r7/DarkMesh-Firmware/tree/2871161) e [Meshtastic Web Flasher](https://github.com/meshtastic/web-flasher/tree/c6e0b6d).
+<details>
+<summary>Flasher su schermo da 390 px</summary>
+
+![XIAO su mobile](darkmesh-web/mob.png)
+
+</details>
+
+### Formati e controlli
+
+Il catalogo visualizza il nome atteso prima del download. Per un file locale, trascinarlo nell'area tratteggiata oppure fare clic per sfogliare. Un file per volta, massimo 16 MiB. Il riepilogo indica nome, sorgente, chip, dimensione e SHA-256. Verificare sempre modello, revisione e provenienza. Un hash calcolato localmente da solo non certifica l'autore.
+
+| Scheda | Esempio di applicazione accettata | Percorso |
+| --- | --- | --- |
+| Heltec V4 | `firmware-heltec-v4-2.7.26.2871161.bin` | ESP-IDF, intestazione 0xE9 e SHA-256 incorporato. Aggiornamento OTA_0 a 0x10000 |
+| RAK4631 | `firmware-rak4631-2.7.26.2871161.uf2` | nRF52840, S140 6.1.x, partenza 0x26000 |
+| XIAO nRF52840 Kit | `firmware-seeed_xiao_nrf52840_kit-2.7.26.2871161.uf2` | nRF52840, S140 7.3.x, partenza 0x27000 |
+| Raspberry Pi Pico | `firmware-pico-2.7.26.54e0d8d.uf2` | RP2040, modalità BOOTSEL |
+
+- **DarkMesh** usa le [release](https://github.com/emp3r0r7/DarkMesh-Firmware/releases) consultate dal [sito firmware](https://emp3r0r7.github.io/DarkMesh-Firmware/). Vite e Vercel espongono `/api/firmware`. Su hosting statico scaricare lo ZIP e trascinarlo nella pagina. Per una release riconosciuta vengono confrontati dimensione e SHA-256 dello ZIP con GitHub.
+- **ZIP locale** richiede una sola applicazione compatibile con il target selezionato. Factory, filesystem, erase, OTA ausiliaria e bootloader restano fuori dal normale aggiornamento. I file nRF usano blocchi UF2 da 512 byte con famiglia, ordine e indirizzi controllati.
+- **Meshtastic** espone stable, alpha, nightly e build di PR disponibili. Il flasher verifica target, versione, dimensione e checksum MD5 fornito dal manifest. Le build di PR sono sperimentali e possono scadere. Il test di questo percorso usa un archivio simulato, le PR consultate non offrivano artefatti scaricabili.
+
+### Confronto con il flasher Meshtastic
+
+| Funzione | In DMDash | Limite da considerare |
+| --- | --- | --- |
+| Rilevamento USB | Richiesta di configurazione locale, target PlatformIO, modello hardware e versione. Ricontrollo della radio prima di DFU e flash sulla porta rilevata | Serve una radio avviata che risponda al protocollo. Le varianti ambigue richiedono scelta manuale. Gli ID 33 e 128 da soli non autorizzano la selezione automatica |
+| Unità UF2 | Lettura di `INFO_UF2.TXT`, Board-ID, versione e SoftDevice quando presenti. Ricontrollo prima della copia | Alcuni volumi condividono l'ID. Confermare sempre la variante. Se il browser non offre la scelta della cartella, scaricare il file e copiarlo manualmente |
+| nRF52840 | DFU su richiesta dopo il rilevamento seriale, oppure doppio RESET. Copia diretta o download UF2 | La disconnessione durante la chiusura del volume richiede verifica dopo il riavvio |
+| Manutenzione UF2 | Download separato delle immagini erase e bootloader disponibili nel manifest, con confronto SHA-256 | Nessuna applicazione automatica delle immagini di manutenzione |
+| ESP32, S2, S3, C3 e C6 | Scelta baud, aggiornamento con controllo chip e partizione, avanzamento, rilettura e verifica SHA-256 | La sola corrispondenza del chip non identifica la revisione della scheda |
+| Installazione completa ESP32 | Disponibile con manifest Meshtastic e immagini factory, OTA e filesystem coerenti. Richiede conferma e digitazione del target | Cancella anche configurazione e chiavi. Gli ZIP DarkMesh verificati non includono il pacchetto completo richiesto |
+| Monitor seriale | Apertura, stop, pulizia e salvataggio degli ultimi 65.536 caratteri a 115200 baud | Chiudere prima della programmazione |
+| Altri strumenti | Collegamento al flasher ufficiale con il target selezionato | Provisioning BLE, Fastboot e Rockchip restano esterni |
+
+Riferimenti tecnici [DarkMesh Firmware 2.7.26-darkmesh](https://github.com/emp3r0r7/DarkMesh-Firmware/tree/2871161) e [Meshtastic Web Flasher](https://github.com/meshtastic/web-flasher/tree/c6e0b6d). L'illustrazione della [XIAO](https://github.com/meshtastic/web-flasher/blob/c6e0b6d/public/img/devices/seeed_xiao_nrf52_kit.svg) proviene da Meshtastic Web Flasher, GPL-3.0.
 
 ## Verifiche prima del merge
 
 | Prova | Esito |
 | --- | --- |
-| Lint, formattazione, TypeScript, build web e PWA | Superati in locale |
-| Test del workspace | 496 superati in 70 file, inclusi timeout, cambio radio, ZIP non valido e scrittura seriale simulata |
-| Chromium desktop e mobile emulato | Verificati home, collegamenti, filtri, viste, attività RX e risultati con dati di prova |
-| [Heltec V4 v2.7.26.2871161](https://github.com/emp3r0r7/DarkMesh-Firmware/releases/tag/v2.7.26.2871161) | ZIP reale scaricato anche via endpoint locale. SHA-256 dello ZIP `cc47ce840d05e6bfc9d10bb1b3b359bd29b3fd06065f48d58d97eafb8243426e`. BIN estratto e verificato, nessuna scrittura fisica |
-| Radio reale | Da provare su banco con BLE e USB, inclusi cambio preset, interruzione, recupero, flash e riavvio |
-| Compatibilità DarkMesh | Da verificare su hardware anche messaggi, amministrazione remota, beacon e ripresa delle automazioni. Build iOS nativa non eseguita |
+| Workspace | 522 test superati in 73 file. Lint, formato, TypeScript e build PWA superati |
+| Chromium | Home, nove pulsanti, filtri, trascinamento BIN e ZIP, preparazione firmware, rilevamento seriale XIAO, comando DFU e copia RAK4631 con periferiche simulate |
+| Preview Vercel | Risposte HTTP 200 ZIP per Heltec V4, RAK4631 e XIAO nRF52840 Kit, release DarkMesh v2.7.26.2871161 |
+| Controllo separato delle immagini hardware | `node scripts/check-device-images.mjs --strict` rimane rosso. Con le medesime sorgenti, mancano 88 associazioni contro 89 su main. Restano 15 differenze fra enum locali e firmware. Le 62 associazioni esistenti puntano a file presenti |
+| Prove fisiche | Da completare su BLE e USB, inclusi ripristino Discovery, DFU, copia UF2, riavvio, controllo versione, aggiornamento ESP32 e regressione delle funzioni DarkMesh. Build iOS nativa non eseguita |
 
-Il workflow di validazione GitHub esclude le bozze. Il passaggio a **Ready for review** abilita la verifica remota.
+Per il controllo immagini sono stati usati i riferimenti previsti dallo script, DarkMesh 1838541 e 2a1f319 e Meshtastic ca22ccb. Il workflow GitHub di validazione esclude le bozze. Lasciare la PR in bozza fino alla revisione.
