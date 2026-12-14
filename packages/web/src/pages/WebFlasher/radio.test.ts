@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { create, toBinary, fromBinary } from "@bufbuild/protobuf";
 import { Protobuf } from "@meshtastic/core";
-import { identify } from "./radio";
+import { identify, monitor } from "./radio";
 import { candidates } from "./catalog";
 const { Mesh } = Protobuf;
 function simulation() {
@@ -87,4 +87,89 @@ describe("USB discovery", () => {
     expect(candidates(list, { target: "", hw })).toEqual([]);
     expect(candidates(list, { target: "board", hw })).toEqual(["board"]);
   });
+});
+function delayedRadio(replies: boolean) {
+  let rx: ReadableStreamDefaultController<Uint8Array>;
+  let count = 0;
+  const port = {
+    readable: null as ReadableStream<Uint8Array> | null,
+    writable: null as WritableStream<Uint8Array> | null,
+    getInfo: () => ({ usbVendorId: 0x10c4 }),
+    setSignals: vi.fn(async () => {}),
+    open: vi.fn(async () => {
+      port.readable = new ReadableStream({
+        start(c) {
+          rx = c;
+        },
+      });
+      port.writable = new WritableStream({
+        write(b: Uint8Array) {
+          expect(fromBinary(Mesh.ToRadioSchema, b.slice(4)).payloadVariant).toEqual({
+            case: "wantConfigId",
+            value: 69420,
+          });
+          if (++count !== 2 || !replies) return;
+          rx.enqueue(
+            new Uint8Array([0x94, 0x33, 0x94, 0xc3, 255, 255, 0x94, 0xc3, 0, 1, 255, 0x94]),
+          );
+          const frames = [];
+          for (const payloadVariant of [
+            { case: "myInfo", value: { myNodeNum: 42, pioEnv: "heltec-v4" } },
+            { case: "metadata", value: { hwModel: 110, firmwareVersion: "2.7.26" } },
+          ] as const) {
+            const data = toBinary(
+              Mesh.FromRadioSchema,
+              create(Mesh.FromRadioSchema, { payloadVariant }),
+            );
+            frames.push(0x94, 0xc3, 0, data.length, ...data);
+          }
+          rx.enqueue(new Uint8Array(frames.slice(1, 3)));
+          rx.enqueue(new Uint8Array(frames.slice(3)));
+        },
+      });
+    }),
+    close: vi.fn(async () => {}),
+  };
+  return port as unknown as SerialPort;
+}
+it("retries after ESP boot noise and decodes fragmented and coalesced packets", async () => {
+  vi.useFakeTimers();
+  try {
+    const port = delayedRadio(true);
+    const result = identify(port);
+    await vi.advanceTimersByTimeAsync(1700);
+    expect(await result).toEqual({ num: 42, hw: 110, target: "heltec-v4", version: "2.7.26" });
+    expect(port.close).toHaveBeenCalledOnce();
+    expect(port.readable?.locked).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+it("times out without locking an unresponsive USB port", async () => {
+  vi.useFakeTimers();
+  try {
+    const port = delayedRadio(false);
+    const result = expect(identify(port)).rejects.toThrow("metadata");
+    await vi.advanceTimersByTimeAsync(10100);
+    await result;
+    expect(port.close).toHaveBeenCalledOnce();
+    expect(port.writable?.locked).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+it("keeps Heltec V4 OLED and TFT distinct when only the model ID is available", () => {
+  expect(candidates([], { hw: 110, target: "" })).toEqual(["heltec-v4", "heltec-v4-tft"]);
+  expect(candidates([], { hw: 110, target: "heltec-v4-tft" })).toEqual(["heltec-v4-tft"]);
+});
+it("stops the serial monitor and releases the reader", async () => {
+  const port = delayedRadio(false);
+  const controller = new AbortController();
+  const done = monitor(port, controller.signal, vi.fn());
+  await Promise.resolve();
+  controller.abort();
+  await done;
+  expect(port.open).toHaveBeenCalledWith({ baudRate: 115200 });
+  expect(port.readable?.locked).toBe(false);
+  expect(port.close).toHaveBeenCalledOnce();
 });

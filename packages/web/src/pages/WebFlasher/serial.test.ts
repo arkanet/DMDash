@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { update, digest } from "./image";
+import { update, digest, probeEsp } from "./image";
 
 const mock = vi.hoisted(() => ({
   chip: { CHIP_NAME: "ESP32-S3" },
@@ -16,6 +16,11 @@ vi.mock("esptool-js", () => ({
   },
   ESPLoader: class {
     main = vi.fn();
+    IS_STUB = true;
+    detectChip = vi.fn();
+    constructor(options: { terminal: { writeLine: (v: string) => void } }) {
+      options.terminal.writeLine("esptool-js");
+    }
     chip = mock.chip;
     getFlashSize = mock.getFlashSize;
     readFlash = mock.readFlash;
@@ -76,4 +81,32 @@ describe("Web Serial", () => {
     expect(mock.writeFlash).toHaveBeenCalledWith(expect.objectContaining({ eraseAll: true }));
     expect(mock.readFlash.mock.calls.map((args) => args[0])).toEqual([0, 0x650000, 0xc90000]);
   });
+});
+it("probes only the ESP chip and disconnects without erase or write", async () => {
+  mock.writeFlash.mockClear();
+  const append = vi.fn();
+  expect(await probeEsp({} as SerialPort, append)).toBe("ESP32-S3");
+  expect(append).toHaveBeenCalledWith("esptool-js\n");
+  expect(mock.writeFlash).not.toHaveBeenCalled();
+  expect(mock.disconnect).toHaveBeenCalledOnce();
+});
+it("prints the loader, erase plan and verification in order", async () => {
+  const app = await image();
+  mock.getFlashSize.mockResolvedValue(16384);
+  mock.readFlash.mockResolvedValue(app.bytes);
+  const lines: string[] = [];
+  await update(
+    {} as SerialPort,
+    {
+      ...app,
+      install: [
+        { ...app, address: 0 },
+        { ...app, address: 0xc90000 },
+      ],
+    },
+    vi.fn(),
+    115200,
+    (s) => lines.push(s),
+  );
+  expect(lines.join("")).toMatch(/esptool-js.*Erase device.*0xc90000.*SHA-256 OK.*Reset RTS/s);
 });

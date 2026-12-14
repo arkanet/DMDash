@@ -64,3 +64,52 @@ describe("DarkMesh updates", () => {
     expect(() => updateAddress(table, 4)).toThrow();
   });
 });
+describe("Erase device · Heltec V4", () => {
+  async function bundle(bad = false) {
+    const app = await fixture();
+    const factory = new Uint8Array(0x10000 + app.length);
+    factory.set(app);
+    factory.set(app, 0x10000);
+    const view = new DataView(factory.buffer);
+    let offset = 0x8000;
+    for (const [type, sub, start, size] of [
+      [0, 16, 0x10000, 0x640000],
+      [0, 17, 0x650000, 0x640000],
+      [1, 130, bad ? 0x650000 : 0xc90000, 0x1000],
+      [1, 3, 0xff0000, 0x10000],
+    ] as const) {
+      factory.set([0xaa, 0x50, type, sub], offset);
+      view.setUint32(offset + 4, start, true);
+      view.setUint32(offset + 8, size, true);
+      offset += 32;
+    }
+    const zip = new Uint8Array(
+      zipSync({
+        [name]: app,
+        [name.replace(".bin", ".factory.bin")]: factory,
+        [name.replace("firmware", "littlefs")]: new Uint8Array(4096),
+      }),
+    );
+    const asset = catalog([
+      {
+        tag_name: "v2.7.26.2871161",
+        assets: [
+          { name: target + ".zip", size: zip.length, digest: "sha256:" + (await digest(zip)) },
+        ],
+      },
+    ])[0]!;
+    return { zip, asset };
+  }
+  it("uses the merged factory image and embedded 16 MiB layout only on explicit erase", async () => {
+    const { zip, asset } = await bundle();
+    const clean = await extract(zip, asset, asset.target, true);
+    expect(clean.install?.map((p) => p.address)).toEqual([0, 0xc90000]);
+    expect(clean.flashBytes).toBe(0x1000000);
+    expect((await extract(zip, asset, asset.target)).install).toBeUndefined();
+    await expect(extract(zip, undefined, asset.target, true)).rejects.toThrow("SHA-256");
+  });
+  it("rejects overlapping partitions before erase", async () => {
+    const { zip, asset } = await bundle(true);
+    await expect(extract(zip, asset, asset.target, true)).rejects.toThrow("partition table");
+  });
+});

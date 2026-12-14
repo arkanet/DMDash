@@ -22,7 +22,7 @@ import {
   type Hardware,
   type Asset,
 } from "./catalog";
-import { update, type Firmware } from "./image";
+import { probeEsp, update, type Firmware } from "./image";
 import { checkDrive, driveCandidates, picker, readDrive, writeDrive, type Drive } from "./uf2";
 import { identify, monitor, type Radio } from "./radio";
 import {
@@ -65,6 +65,21 @@ function Step({ number, title, ok }: { number: number; title: string; ok?: boole
     </h3>
   );
 }
+function Output({ log }: { log: string }) {
+  const ref = useRef<HTMLPreElement>(null);
+  useEffect(() => {
+    if (ref.current) ref.current.scrollTop = ref.current.scrollHeight;
+  }, [log]);
+  return (
+    <pre
+      ref={ref}
+      className="max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-black p-3 text-xs text-[#85d1cf]"
+    >
+      {log || "…"}
+    </pre>
+  );
+}
+
 export default function WebFlasher() {
   const { i18n } = useTranslation();
   const t = (it: string, en: string) => (i18n.language.startsWith("it") ? it : en);
@@ -94,6 +109,45 @@ export default function WebFlasher() {
   const [mounted, setMounted] = useState<Drive>();
   const [drive, setDrive] = useState<Drive>();
   const [log, setLog] = useState("");
+  const [autoMonitor, setAutoMonitor] = useState(true);
+  const [usbNote, setUsbNote] = useState("");
+  const [chip, setChip] = useState("");
+  const terminal = useRef<HTMLDetailsElement>(null);
+  function append(text: string) {
+    setLog((v) => (v + text).slice(-65536));
+  }
+  function showTerminal() {
+    if (terminal.current) {
+      terminal.current.open = true;
+      terminal.current.scrollIntoView({ block: "nearest" });
+    }
+  }
+  async function listen(p: SerialPort, boot = false) {
+    const ctrl = new AbortController();
+    abort.current = ctrl;
+    setBusy("Monitor");
+    showTerminal();
+    try {
+      if (boot) await new Promise((resolve) => setTimeout(resolve, 200));
+      if (!ctrl.signal.aborted) {
+        append("\nUSB · 115200 baud\n");
+        await monitor(p, ctrl.signal, append);
+      }
+    } catch (e) {
+      append("\n" + String(e) + "\n");
+      if (!boot) throw e;
+      setError(
+        t(
+          "Flash verificato. Porta del monitor non disponibile dopo il riavvio. Riapri la porta USB.",
+          "Flash verified. Boot monitor unavailable. Reopen the USB port.",
+        ),
+      );
+      port.current = undefined;
+      setRadio(undefined);
+    } finally {
+      abort.current = undefined;
+    }
+  }
   const [refresh, reload] = useState(0);
   const [warning, warn] = useState("");
   const port = useRef<SerialPort | undefined>(undefined);
@@ -124,6 +178,9 @@ export default function WebFlasher() {
     .filter(
       (b) =>
         allow(b) &&
+        (!chip ||
+          !arch(b) ||
+          arch(b).toLowerCase().replace("-", "") === chip.toLowerCase().replace("-", "")) &&
         (!family || arch(b).startsWith(family)) &&
         (b + " " + (info(b)?.displayName ?? ""))
           .toLowerCase()
@@ -178,6 +235,8 @@ export default function WebFlasher() {
     if (dark) setVersion("");
   }
   function clearDetection() {
+    setUsbNote("");
+    setChip("");
     setRadio(undefined);
     setMounted(undefined);
     port.current = undefined;
@@ -228,23 +287,82 @@ export default function WebFlasher() {
         await changeRelease(all[0]);
       });
   }
-  function find() {
+  function find(rom = false) {
     clearDetection();
     void run("USB", async () => {
-      const p = await navigator.serial.requestPort();
-      const r = await identify(p);
-      const options = candidates(hardware, r);
-      if (!options.length)
-        throw Error(
-          "hwModel " +
-            r.hw +
+      let label = "USB";
+      try {
+        const p = await navigator.serial.requestPort();
+        const ids = p.getInfo?.();
+        if (ids?.usbVendorId)
+          label +=
             " · " +
-            t("Seleziona la scheda manualmente", "Select the board manually"),
+            [ids.usbVendorId, ids.usbProductId]
+              .map((v) => v?.toString(16).padStart(4, "0"))
+              .join(":");
+        if (rom) {
+          setUsbNote(label + " · " + t("Lettura chip ESP…", "Reading ESP chip…"));
+          setLog("");
+          const name = await probeEsp(p, append);
+          setChip(name);
+          setFamily("esp");
+          port.current = p;
+          setUsbNote(
+            label +
+              " · " +
+              name +
+              " · " +
+              t(
+                "Seleziona modello e variante. Il chip da solo non identifica la scheda.",
+                "Choose the model and variant. The chip alone cannot identify the board.",
+              ),
+          );
+          return;
+        }
+        const r = await identify(p, undefined, (n) =>
+          setUsbNote(
+            label +
+              " · 115200 · " +
+              t("Richiesta dati radio", "Requesting radio data") +
+              " " +
+              n +
+              "/4…",
+          ),
         );
-      port.current = p;
-      setRadio(r);
-      setMatches(options);
-      if (options.length === 1) select(options[0]!);
+        const options = candidates(hardware, r);
+        if (!options.length)
+          throw Error(
+            "hwModel " +
+              r.hw +
+              " · " +
+              t("Seleziona la scheda manualmente", "Select the board manually"),
+          );
+        port.current = p;
+        setRadio(r);
+        setMatches(options);
+        setUsbNote(label + " · " + t("Radio rilevata", "Radio detected"));
+        if (options.length === 1) select(options[0]!);
+      } catch (e) {
+        const err = e as Error;
+        const reason =
+          err.name === "NotFoundError"
+            ? t(
+                "Selezione annullata. Se la porta non compare, controlla il cavo dati e il driver USB.",
+                "Selection cancelled. If no port appears, check the data cable and USB driver.",
+              )
+            : err.message === "USB · metadata"
+              ? t(
+                  "Nessuna risposta DarkMesh/Meshtastic. Avvia la radio senza BOOT e verifica che la seriale sia abilitata. Per un ESP vuoto o in bootloader usa «Leggi chip ESP».",
+                  "No DarkMesh/Meshtastic response. Start without BOOT and check serial is enabled. For a blank ESP or bootloader use Read ESP chip.",
+                )
+              : err.name === "NetworkError" || err.message === "USB busy"
+                ? t(
+                    "Chiudi gli altri programmi o schede che usano la porta. ",
+                    "Close other tabs or apps using this port. ",
+                  ) + err.message
+                : String(e);
+        setUsbNote(label + " · " + reason);
+      }
     });
   }
   function detectDrive() {
@@ -266,6 +384,8 @@ export default function WebFlasher() {
     });
   }
   function ready(image: Firmware, origin: string) {
+    if (clean !== !!image.install) throw Error("Erase device · ZIP / manifest");
+    if (chip && chip !== image.chip) throw Error(chip + " ≠ " + image.chip);
     if (!allow(image.target)) throw Error("USB ≠ " + image.target);
     validateTarget(image, board, info(image.target));
     if (mounted) checkDrive(mounted.info, image);
@@ -280,14 +400,22 @@ export default function WebFlasher() {
   function local(files: FileList) {
     if (busy || !files.length) return;
     reset();
+    setClean(clean);
     const f = files[0]!;
     void run("File", async () => {
       if (files.length !== 1 || !f.size || f.size > 16 * 1024 * 1024)
         throw Error("1 × BIN / UF2 / ZIP · max 16 MiB");
       const bytes = new Uint8Array(await f.arrayBuffer());
       const matched = assets.find((a) => a.name === f.name);
+      if (clean && (!dark || !matched))
+        throw Error(
+          t(
+            "Erase device richiede lo ZIP originale DarkMesh oppure Prepara firmware.",
+            "Erase device requires the original DarkMesh ZIP or Prepare firmware.",
+          ),
+        );
       const image = /\.zip$/i.test(f.name)
-        ? await extract(bytes, matched, board)
+        ? await extract(bytes, matched, board, clean)
         : await application(f.name, bytes);
       ready(image, matched ? "DarkMesh · ZIP SHA-256" : t("File locale", "Local file"));
       if (dark) setVersion(matched?.tag ?? "");
@@ -308,7 +436,7 @@ export default function WebFlasher() {
         if (!r.ok || !r.headers.get("content-type")?.includes("application/zip"))
           throw Error(t("Scarica lo ZIP e trascinalo qui.", "Download ZIP and drop it here."));
         ready(
-          await extract(new Uint8Array(await r.arrayBuffer()), asset),
+          await extract(new Uint8Array(await r.arrayBuffer()), asset, board, clean),
           "DarkMesh · ZIP SHA-256",
         );
       } else if (!dark && vh && target) {
@@ -320,13 +448,23 @@ export default function WebFlasher() {
     });
   }
   function write() {
-    if (!file || !confirmed || busy || serialBusy || (file.install && erase !== board)) return;
+    if (
+      !file ||
+      clean !== !!file.install ||
+      !confirmed ||
+      busy ||
+      serialBusy ||
+      (file.install && erase !== board)
+    )
+      return;
     void run("Flash", async () => {
       const prevent = (e: BeforeUnloadEvent) => {
         e.preventDefault();
         e.returnValue = true;
       };
       window.addEventListener("beforeunload", prevent);
+      let bootPort: SerialPort | undefined;
+      setLog("");
       try {
         const uf = isUf2(file.chip);
         const p = uf ? null : (port.current ?? (await navigator.serial.requestPort()));
@@ -348,12 +486,20 @@ export default function WebFlasher() {
           setDrive(undefined);
           setMounted(undefined);
         } else if (p) {
+          append(file.target + " · " + speed + " baud\n");
           if (radio) {
             const r = await identify(p);
             if (r.num !== radio.num || r.target !== radio.target || r.hw !== radio.hw)
               throw Error("Radio ID");
           }
-          await update(p, file, setProgress, speed);
+          await update(p, file, setProgress, speed, append);
+          if (autoMonitor) bootPort = p;
+          // The installed variant or node ID can change after a clean install.
+          port.current = undefined;
+          setRadio(undefined);
+          setUsbNote("");
+          setChip("");
+          setMatches([]);
           setStatus(
             t(
               "Scrittura verificata con SHA-256. Controlla il riavvio.",
@@ -361,12 +507,17 @@ export default function WebFlasher() {
             ),
           );
         }
+      } catch (e) {
+        append("\n" + String(e) + "\n");
+        throw e;
       } finally {
         modal.current?.close();
+        if (!isUf2(file.chip)) showTerminal();
         setConfirmed(false);
         setErase("");
         window.removeEventListener("beforeunload", prevent);
       }
+      if (bootPort) await listen(bootPort, true);
     });
   }
   function tools(boot: boolean) {
@@ -396,7 +547,7 @@ export default function WebFlasher() {
           <div className={card}>
             <Step number={1} title={t("Scegli la radio", "Choose device")} ok={!!board} />
             <div className="flex flex-wrap gap-2">
-              <button className={primary} disabled={!usb} onClick={find}>
+              <button className={primary} disabled={!usb} onClick={() => find()}>
                 <ScanLine size={17} />
                 {t("Rileva via USB", "Auto-detect USB")}
               </button>
@@ -406,7 +557,10 @@ export default function WebFlasher() {
                   {t("Rileva unità UF2", "Detect UF2 drive")}
                 </button>
               )}
-              {(radio || board || mounted) && (
+              <button className={action} disabled={!usb} onClick={() => find(true)}>
+                <Usb size={16} /> {t("Leggi chip ESP", "Read ESP chip")}
+              </button>
+              {(radio || board || mounted || usbNote) && (
                 <button className={action} onClick={clearDetection}>
                   {t("Cambia radio", "Change device")}
                 </button>
@@ -424,6 +578,11 @@ export default function WebFlasher() {
                 {t("Prima disconnetti la radio USB.", "Disconnect the USB device first.")}
               </p>
             ) : null}
+            {usbNote && (
+              <p role="status" className="break-words rounded-xl bg-[#17191d] p-3 text-[#85d1cf]">
+                {usbNote}
+              </p>
+            )}
             {mounted && (
               <p className={accent}>
                 UF2 · {mounted.info.id} · {mounted.info.version}{" "}
@@ -493,8 +652,8 @@ export default function WebFlasher() {
             ) : (
               <p className={sub}>
                 {t(
-                  "Collega la radio accesa in modalità normale o seleziona il modello manualmente.",
-                  "Connect a running radio in normal mode or select the board manually.",
+                  "Avvia la radio senza BOOT per rilevare il modello. «Leggi chip ESP» riavvia la scheda senza scrivere sulla flash.",
+                  "Start without BOOT to detect the model. Read ESP chip resets the device without writing flash.",
                 )}
               </p>
             )}
@@ -606,22 +765,54 @@ export default function WebFlasher() {
                 </p>
               </details>
             )}
-            {!dark && target?.platform.startsWith("esp32") && (
-              <label className="flex items-start gap-2">
+            <div className="space-y-1 rounded-xl border border-[#45474e] bg-[#191b20] p-3">
+              <label className="flex items-center gap-2 font-semibold">
                 <input
                   type="checkbox"
+                  className="size-4 accent-[#b22222]"
                   checked={clean}
+                  disabled={
+                    !board ||
+                    isUf2(arch(board)) ||
+                    (dark ? !asset : !target?.platform.startsWith("esp32"))
+                  }
                   onChange={(e) => {
                     reset();
                     setClean(e.target.checked);
                   }}
                 />
-                {t(
-                  "Installazione completa · cancella tutti i dati",
-                  "Full installation · erases all data",
-                )}
+                Erase device
               </label>
-            )}
+              <p className={clean ? "text-sm text-amber-300" : sub}>
+                {isUf2(arch(board))
+                  ? t(
+                      "UF2 · seleziona il volume al punto 3 per scaricare il file di cancellazione separato.",
+                      "UF2 · select a drive in step 3 to download the separate erase image.",
+                    )
+                  : !board
+                    ? t(
+                        "Seleziona una scheda ESP32 per abilitare la cancellazione completa.",
+                        "Choose an ESP32 board to enable full erase.",
+                      )
+                    : clean
+                      ? t(
+                          "Elimina configurazione e chiavi. Salva un backup. Richiede conferma al punto 3.",
+                          "Deletes settings and keys. Back up first. Confirmation required in step 3.",
+                        )
+                      : t(
+                          "Disattivato · aggiorna solo l’applicazione. Attivalo prima di preparare il firmware per reinstallare da zero.",
+                          "Off · update the application only. Enable before preparing firmware for a clean install.",
+                        )}
+              </p>
+              {clean && dark && (
+                <p className={sub}>
+                  {t(
+                    "ZIP DarkMesh verificato · factory + LittleFS. La partizione OTA secondaria resterà vuota.",
+                    "Verified DarkMesh ZIP · factory + LittleFS. The secondary OTA partition will remain empty.",
+                  )}
+                </p>
+              )}
+            </div>
             <div className="flex flex-wrap gap-2">
               <button className={primary} onClick={pull} disabled={dark ? !asset : !target || !vh}>
                 <CloudDownload size={17} />
@@ -635,8 +826,10 @@ export default function WebFlasher() {
             </div>
             <div className={sub}>
               {t("File atteso dal catalogo", "Expected catalog file")}
-              <code className="block break-all pt-1 text-[#85d1cf]">{expected}</code>
-              {clean && <p>+ .factory.bin · OTA · LittleFS</p>}
+              <code className="block break-all pt-1 text-[#85d1cf]">
+                {clean && dark ? asset?.name : expected}
+              </code>
+              {clean && !dark && <p>+ .factory.bin · OTA · LittleFS</p>}
             </div>
           </div>
         </div>
@@ -671,29 +864,44 @@ export default function WebFlasher() {
             {t("Trascina qui il firmware o scegli un file", "Drop firmware here or choose a file")}
           </strong>
           <span className="max-w-full break-all text-[#c2c3cc]">
-            {format !== ".uf2" && (
+            {clean &&
+              (dark
+                ? asset?.name
+                : t(
+                    "Usa Prepara firmware per l’installazione completa Meshtastic.",
+                    "Use Prepare firmware for a full Meshtastic installation.",
+                  ))}
+            {!clean && format !== ".uf2" && (
               <span className="block">
                 ESP32 · firmware-{board || "<target>"}-x.y.z.hash.bin · ESP-IDF 0xE9 · OTA_0 0x10000
               </span>
             )}
-            {format !== ".bin" && (
+            {!clean && format !== ".bin" && (
               <span className="block">
                 {arch(board) || "nRF52840 / RP2040"} · firmware-{board || "<target>"}-x.y.z.hash.uf2
               </span>
             )}
           </span>
-          <span className="text-xs text-[#b8b7c1]">
-            {t(
-              "Anche ZIP con una sola immagine compatibile. Esclusi factory, LittleFS, OTA, erase e bootloader. Max 16 MiB.",
-              "ZIP with a single matching application also accepted. No factory, LittleFS, OTA, erase or bootloader. Max 16 MiB.",
-            )}
-          </span>
+          {!clean && (
+            <span className="text-xs text-[#b8b7c1]">
+              {t(
+                "Anche ZIP con una sola immagine compatibile. Esclusi factory, LittleFS, OTA, erase e bootloader. Max 16 MiB.",
+                "ZIP with a single matching application also accepted. No factory, LittleFS, OTA, erase or bootloader. Max 16 MiB.",
+              )}
+            </span>
+          )}
           <input
             type="file"
             className="sr-only"
             aria-label="Firmware .bin .uf2 .zip"
             accept={
-              format === ".bin" ? ".bin,.zip" : format === ".uf2" ? ".uf2,.zip" : ".bin,.uf2,.zip"
+              clean
+                ? ".zip"
+                : format === ".bin"
+                  ? ".bin,.zip"
+                  : format === ".uf2"
+                    ? ".uf2,.zip"
+                    : ".bin,.uf2,.zip"
             }
             onChange={(e) => {
               if (e.target.files) local(e.target.files);
@@ -821,6 +1029,17 @@ export default function WebFlasher() {
                   </select>
                 </label>
               )}
+              {!uf && (
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={autoMonitor}
+                    onChange={(e) => setAutoMonitor(e.target.checked)}
+                  />
+                  {t("Apri il monitor seriale dopo il flash", "Open serial monitor after flashing")}{" "}
+                  · 115200 baud
+                </label>
+              )}
               {file.install && (
                 <label className="block text-red-300">
                   {t(
@@ -895,7 +1114,7 @@ export default function WebFlasher() {
           {status}
         </p>
       )}
-      <details className={card}>
+      <details className={card} ref={terminal}>
         <summary className="cursor-pointer font-semibold">
           <Terminal className="mr-2 inline size-5 text-[#85d1cf]" />
           {t("Monitor seriale", "Serial monitor")} · 115200
@@ -906,11 +1125,7 @@ export default function WebFlasher() {
             disabled={!usb || !!busy}
             onClick={() =>
               void run("Monitor", async () => {
-                const ctrl = new AbortController();
-                abort.current = ctrl;
-                const p = port.current ?? (await navigator.serial.requestPort());
-                if (!ctrl.signal.aborted)
-                  await monitor(p, ctrl.signal, (s) => setLog((v) => (v + s).slice(-65536)));
+                await listen(port.current ?? (await navigator.serial.requestPort()));
               })
             }
           >
@@ -934,9 +1149,7 @@ export default function WebFlasher() {
             {t("Salva log", "Save log")}
           </button>
         </div>
-        <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-black p-3 text-xs text-[#85d1cf]">
-          {log || "…"}
-        </pre>
+        <Output log={log} />
       </details>
       <div className="flex flex-wrap gap-2">
         {[
@@ -953,13 +1166,19 @@ export default function WebFlasher() {
       <dialog
         ref={modal}
         onCancel={(e) => e.preventDefault()}
-        className="m-auto rounded-xl bg-[#212329] p-6 text-white backdrop:bg-black/70"
+        className="m-auto w-[min(94vw,42rem)] space-y-3 rounded-xl bg-[#212329] p-6 text-white backdrop:bg-black/70"
       >
         <p>
           {t("Mantieni il cavo collegato", "Keep the cable connected")}{" "}
           {uf ? "" : "· " + progress + "%"}
         </p>
-        <progress max={100} value={uf ? undefined : progress} />
+        <progress className="w-full" max={100} value={uf ? undefined : progress} />
+        {!uf && (
+          <>
+            <p className={accent}>esptool · {t("Registro di scrittura", "Flash log")}</p>
+            <Output log={log} />
+          </>
+        )}
       </dialog>
     </section>
   );

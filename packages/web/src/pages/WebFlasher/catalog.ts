@@ -1,6 +1,6 @@
 import { inspectUf2 } from "./uf2";
 import { unzipSync } from "fflate";
-import { digest, inspect } from "./image";
+import { darkInstall, digest, inspect } from "./image";
 
 type Release = { tag_name: string; assets: { name: string; digest: string; size: number }[] };
 export function catalog(releases: Release[]) {
@@ -30,7 +30,12 @@ export function catalog(releases: Release[]) {
 }
 export type Asset = ReturnType<typeof catalog>[number];
 
-export async function extract(bytes: Uint8Array<ArrayBuffer>, asset?: Asset, target?: string) {
+export async function extract(
+  bytes: Uint8Array<ArrayBuffer>,
+  asset?: Asset,
+  target?: string,
+  clean = false,
+) {
   if (asset && (bytes.length !== asset.size || "sha256:" + (await digest(bytes)) !== asset.digest))
     throw Error("ZIP SHA-256");
   const expected = asset ? "firmware-" + asset.name.slice(0, -4) : undefined;
@@ -51,7 +56,28 @@ export async function extract(bytes: Uint8Array<ArrayBuffer>, asset?: Asset, tar
   });
   const first = Object.entries(files)[0];
   if (!first) throw Error("ZIP · firmware-<target>-x.y.z.bin / .uf2");
-  return application(first[0].split("/").pop()!, new Uint8Array(first[1]));
+  const name = first[0].split("/").pop()!;
+  const app = await application(name, new Uint8Array(first[1]));
+  if (!clean) return app;
+  if (!asset || !app.chip.startsWith("ESP32")) throw Error("Erase device · DarkMesh ZIP SHA-256");
+  async function part(path: string) {
+    let found = false;
+    const entries = unzipSync(bytes, {
+      filter: (entry) => {
+        if (entry.name.split("/").pop() !== path) return false;
+        if (found || entry.originalSize > 16 * 1024 * 1024) throw Error("ZIP · " + path);
+        found = true;
+        return true;
+      },
+    });
+    const value = Object.values(entries)[0];
+    if (!value) throw Error("ZIP · " + path);
+    const data = new Uint8Array(value);
+    return { name: path, bytes: data, sha: await digest(data) };
+  }
+  const factory = await part(name.replace(/\.bin$/, ".factory.bin"));
+  const fs = await part(name.replace(/^firmware-/, "littlefs-"));
+  return darkInstall(app, { ...factory, address: 0 }, fs);
 }
 
 export function imageTarget(name: string) {
@@ -77,11 +103,19 @@ export function candidates(list: Hardware[], { target, hw }: { target: string; h
       list.find((h) => h.platformioTarget === target) ??
       list.find((h) => h.platformioTarget === baseBoard(target));
     if (exact && hw && exact.hwModel !== hw) throw Error(target + " ≠ hwModel " + hw);
-    return [target];
+    if (
+      exact ||
+      target === "heltec-v4" ||
+      target === "heltec-v4-tft" ||
+      !hw ||
+      !list.some((h) => h.hwModel === hw)
+    )
+      return [target];
   }
   // Legacy nRF52840DK and T-Echo Plus both use 33. ID 128 changed
   // from Tracker T1000-E Pro to MeshTracker X1 across registries.
   if (hw === 33 || hw === 128) return [];
+  if (hw === 110) return ["heltec-v4", "heltec-v4-tft"];
   return [...new Set(list.filter((h) => hw && h.hwModel === hw).map((h) => h.platformioTarget))];
 }
 export function validateTarget(
