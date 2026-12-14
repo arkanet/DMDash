@@ -1,0 +1,63 @@
+import { describe, it, expect, vi } from "vitest";
+import { update, digest } from "./image";
+
+const mock = vi.hoisted(() => ({
+  chip: { CHIP_NAME: "ESP32-S3" },
+  readFlash: vi.fn(),
+  writeFlash: vi.fn(),
+  disconnect: vi.fn(),
+  setRTS: vi.fn(),
+}));
+vi.mock("esptool-js", () => ({
+  Transport: class {
+    disconnect = mock.disconnect;
+    setRTS = mock.setRTS;
+  },
+  ESPLoader: class {
+    main = vi.fn();
+    chip = mock.chip;
+    readFlash = mock.readFlash;
+    writeFlash = mock.writeFlash;
+  },
+}));
+async function image() {
+  const bytes = new Uint8Array([0xe9, 255, 1, 0]);
+  return { name: "demo.bin", target: "test", chip: "ESP32-S3", bytes, sha: await digest(bytes) };
+}
+function table() {
+  const bytes = new Uint8Array(4096);
+  bytes.set([0xaa, 0x50, 0, 16, 0, 0, 1, 0, 0, 0, 32]);
+  return bytes;
+}
+describe("Web Serial", () => {
+  it("refuses a different chip before writing and releases the port", async () => {
+    await expect(
+      update({} as SerialPort, { ...(await image()), chip: "ESP32" }, vi.fn()),
+    ).rejects.toThrow("ESP32-S3");
+    expect(mock.writeFlash).not.toHaveBeenCalled();
+    expect(mock.disconnect).toHaveBeenCalledOnce();
+  });
+  it("does not reset or indicate success after bad readback", async () => {
+    mock.readFlash.mockResolvedValueOnce(table()).mockResolvedValueOnce(new Uint8Array(4));
+    const progress = vi.fn();
+    await expect(update({} as SerialPort, await image(), progress)).rejects.toThrow("Readback");
+    expect(mock.writeFlash).toHaveBeenCalledWith(
+      expect.objectContaining({
+        eraseAll: false,
+        fileArray: [expect.objectContaining({ address: 65536 })],
+      }),
+    );
+    expect(mock.setRTS).not.toHaveBeenCalled();
+    expect(progress).not.toHaveBeenCalledWith(100);
+    expect(mock.disconnect).toHaveBeenCalledOnce();
+  });
+  it("resets after verified readback", async () => {
+    const file = await image(),
+      progress = vi.fn();
+    mock.readFlash.mockResolvedValueOnce(table()).mockResolvedValueOnce(file.bytes);
+    await update({} as SerialPort, file, progress);
+    expect(mock.setRTS.mock.calls).toEqual([[true], [false]]);
+    expect(progress).toHaveBeenCalledWith(100);
+    expect(mock.disconnect).toHaveBeenCalledOnce();
+  });
+});

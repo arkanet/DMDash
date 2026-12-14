@@ -1,3 +1,4 @@
+import { serveFirmware } from "./server/firmware";
 import { execSync } from "node:child_process";
 import path from "node:path";
 import process from "node:process";
@@ -169,6 +170,10 @@ function darkMeshHuntDevProxy() {
           return;
         }
 
+        if (pathname === "/api/firmware") {
+          void serveFirmware(req, res);
+          return;
+        }
         if (pathname === "/api/network/discover") {
           void handleNetworkDiscoveryProxy(req, res);
           return;
