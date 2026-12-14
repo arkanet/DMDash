@@ -92,12 +92,13 @@ export default function WebFlasher() {
   const [board, setBoard] = useState("");
   const [search, setSearch] = useState("");
   const [family, setFamily] = useState("");
-  const [file, setFile] = useState<Firmware>();
+  const [file, setFile] = useState<Firmware & { prepareFull?: () => Promise<Firmware> }>();
   const [from, setFrom] = useState("");
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
   const [pr, setPr] = useState("");
+  const [readback, setReadback] = useState(true);
   const [clean, setClean] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
   const [erase, setErase] = useState("");
@@ -136,11 +137,16 @@ export default function WebFlasher() {
     } catch (e) {
       append("\n" + String(e) + "\n");
       if (!boot) throw e;
-      setError(
-        t(
-          "Flash verificato. Porta del monitor non disponibile dopo il riavvio. Riapri la porta USB.",
-          "Flash verified. Boot monitor unavailable. Reopen the USB port.",
-        ),
+      setError((prev) =>
+        [
+          prev,
+          t(
+            "Porta del monitor non disponibile dopo il riavvio. Riapri la porta USB.",
+            "Boot monitor unavailable. Reopen the USB port.",
+          ),
+        ]
+          .filter(Boolean)
+          .join(" "),
       );
       port.current = undefined;
       setRadio(undefined);
@@ -383,14 +389,40 @@ export default function WebFlasher() {
       else if (!options.length) setFamily(/rp2|pico/i.test(volume.info.id) ? "rp" : "nrf");
     });
   }
-  function ready(image: Firmware, origin: string) {
+  function toggleErase(enabled: boolean) {
+    setConfirmed(false);
+    setErase("");
+    setStatus("");
+    setError("");
+    setProgress(0);
+    if (!file || !enabled) {
+      if (file) setFile({ ...file, install: undefined, flashBytes: undefined });
+      setClean(enabled);
+      return;
+    }
+    const prepare = file.prepareFull;
+    if (!prepare) return;
+    void run("Erase device", async () => {
+      const next = await prepare();
+      if (
+        !next.install ||
+        next.sha !== file.sha ||
+        next.target !== file.target ||
+        next.chip !== file.chip
+      )
+        throw Error("Erase device · firmware ≠ " + file.name);
+      setFile({ ...next, prepareFull: prepare });
+      setClean(true);
+    });
+  }
+  function ready(image: Firmware, origin: string, prepareFull?: () => Promise<Firmware>) {
     if (clean !== !!image.install) throw Error("Erase device · ZIP / manifest");
     if (chip && chip !== image.chip) throw Error(chip + " ≠ " + image.chip);
     if (!allow(image.target)) throw Error("USB ≠ " + image.target);
     validateTarget(image, board, info(image.target));
     if (mounted) checkDrive(mounted.info, image);
     setBoard(image.target);
-    setFile(image);
+    setFile({ ...image, prepareFull: isUf2(image.chip) ? undefined : prepareFull });
     setFrom(origin);
     setConfirmed(false);
     setErase("");
@@ -417,7 +449,11 @@ export default function WebFlasher() {
       const image = /\.zip$/i.test(f.name)
         ? await extract(bytes, matched, board, clean)
         : await application(f.name, bytes);
-      ready(image, matched ? "DarkMesh · ZIP SHA-256" : t("File locale", "Local file"));
+      ready(
+        image,
+        matched ? "DarkMesh · ZIP SHA-256" : t("File locale", "Local file"),
+        matched && dark ? () => extract(bytes, matched, image.target, true) : undefined,
+      );
       if (dark) setVersion(matched?.tag ?? "");
     });
   }
@@ -435,14 +471,15 @@ export default function WebFlasher() {
         );
         if (!r.ok || !r.headers.get("content-type")?.includes("application/zip"))
           throw Error(t("Scarica lo ZIP e trascinalo qui.", "Download ZIP and drop it here."));
-        ready(
-          await extract(new Uint8Array(await r.arrayBuffer()), asset, board, clean),
-          "DarkMesh · ZIP SHA-256",
+        const bytes = new Uint8Array(await r.arrayBuffer());
+        ready(await extract(bytes, asset, board, clean), "DarkMesh · ZIP SHA-256", () =>
+          extract(bytes, asset, board, true),
         );
       } else if (!dark && vh && target) {
         ready(
           await official(vh, target, clean),
           (vh.build ? vh.label : "Meshtastic") + " · Manifest MD5",
+          () => official(vh, target, true),
         );
       }
     });
@@ -492,7 +529,7 @@ export default function WebFlasher() {
             if (r.num !== radio.num || r.target !== radio.target || r.hw !== radio.hw)
               throw Error("Radio ID");
           }
-          await update(p, file, setProgress, speed, append);
+          const result = await update(p, file, setProgress, speed, append, readback);
           if (autoMonitor) bootPort = p;
           // The installed variant or node ID can change after a clean install.
           port.current = undefined;
@@ -500,12 +537,20 @@ export default function WebFlasher() {
           setUsbNote("");
           setChip("");
           setMatches([]);
-          setStatus(
-            t(
-              "Scrittura verificata con SHA-256. Controlla il riavvio.",
-              "Write verified with SHA-256. Check reboot.",
-            ),
-          );
+          if (result === "unverified") {
+            const message = t(
+              "Scrittura completata, verifica non riuscita. Riavvio richiesto. Controlla il log e la versione sulla radio.",
+              "Write completed, verification unavailable. Reset requested. Check the log and firmware version.",
+            );
+            append(message + "\n");
+            setError(message);
+          } else {
+            setStatus(
+              t("Scrittura verificata con ", "Write verified with ") +
+                result +
+                t(". Riavvio richiesto.", ". Reset requested."),
+            );
+          }
         }
       } catch (e) {
         append("\n" + String(e) + "\n");
@@ -540,6 +585,60 @@ export default function WebFlasher() {
     });
   }
   const uf = file && isUf2(file.chip);
+  const eraseControl = (
+    <div className="space-y-1 rounded-xl border border-[#45474e] bg-[#191b20] p-3">
+      <label className="flex items-center gap-2 font-semibold">
+        <input
+          type="checkbox"
+          className="size-4 accent-[#b22222]"
+          checked={clean}
+          disabled={
+            file
+              ? !file.prepareFull
+              : !board ||
+                isUf2(arch(board)) ||
+                (dark ? !asset : !target?.platform.startsWith("esp32"))
+          }
+          onChange={(e) => toggleErase(e.target.checked)}
+        />
+        Erase device
+      </label>
+      <p className={clean ? "text-sm text-amber-300" : sub}>
+        {file && !file.prepareFull && !uf
+          ? t(
+              "Per cancellare la flash serve lo ZIP DarkMesh verificato o il firmware completo dal catalogo. Il solo BIN non contiene il bootloader.",
+              "Use a verified DarkMesh ZIP or full catalog firmware to erase. An application BIN lacks the bootloader.",
+            )
+          : uf || isUf2(arch(board))
+            ? t(
+                "UF2 · seleziona il volume al punto 3 per scaricare il file di cancellazione separato.",
+                "UF2 · select a drive in step 3 to download the separate erase image.",
+              )
+            : !board
+              ? t(
+                  "Seleziona una scheda ESP32 per abilitare la cancellazione completa.",
+                  "Choose an ESP32 board to enable full erase.",
+                )
+              : clean
+                ? t(
+                    "Elimina configurazione e chiavi. Salva un backup. Richiede conferma al punto 3.",
+                    "Deletes settings and keys. Back up first. Confirmation required in step 3.",
+                  )
+                : t(
+                    "Se attivo, cancella tutta la flash prima di installare il firmware. Se disattivo, aggiorna solo l’applicazione.",
+                    "Erase all flash before installation. Leave off to update only the application.",
+                  )}
+      </p>
+      {clean && dark && (
+        <p className={sub}>
+          {t(
+            "ZIP DarkMesh verificato · factory + LittleFS. La partizione OTA secondaria resterà vuota.",
+            "Verified DarkMesh ZIP · factory + LittleFS. The secondary OTA partition will remain empty.",
+          )}
+        </p>
+      )}
+    </div>
+  );
   return (
     <section className="space-y-4 text-sm text-[#f2eff3]">
       <fieldset disabled={!!busy} className="min-w-0 space-y-4 disabled:opacity-80">
@@ -765,54 +864,7 @@ export default function WebFlasher() {
                 </p>
               </details>
             )}
-            <div className="space-y-1 rounded-xl border border-[#45474e] bg-[#191b20] p-3">
-              <label className="flex items-center gap-2 font-semibold">
-                <input
-                  type="checkbox"
-                  className="size-4 accent-[#b22222]"
-                  checked={clean}
-                  disabled={
-                    !board ||
-                    isUf2(arch(board)) ||
-                    (dark ? !asset : !target?.platform.startsWith("esp32"))
-                  }
-                  onChange={(e) => {
-                    reset();
-                    setClean(e.target.checked);
-                  }}
-                />
-                Erase device
-              </label>
-              <p className={clean ? "text-sm text-amber-300" : sub}>
-                {isUf2(arch(board))
-                  ? t(
-                      "UF2 · seleziona il volume al punto 3 per scaricare il file di cancellazione separato.",
-                      "UF2 · select a drive in step 3 to download the separate erase image.",
-                    )
-                  : !board
-                    ? t(
-                        "Seleziona una scheda ESP32 per abilitare la cancellazione completa.",
-                        "Choose an ESP32 board to enable full erase.",
-                      )
-                    : clean
-                      ? t(
-                          "Elimina configurazione e chiavi. Salva un backup. Richiede conferma al punto 3.",
-                          "Deletes settings and keys. Back up first. Confirmation required in step 3.",
-                        )
-                      : t(
-                          "Disattivato · aggiorna solo l’applicazione. Attivalo prima di preparare il firmware per reinstallare da zero.",
-                          "Off · update the application only. Enable before preparing firmware for a clean install.",
-                        )}
-              </p>
-              {clean && dark && (
-                <p className={sub}>
-                  {t(
-                    "ZIP DarkMesh verificato · factory + LittleFS. La partizione OTA secondaria resterà vuota.",
-                    "Verified DarkMesh ZIP · factory + LittleFS. The secondary OTA partition will remain empty.",
-                  )}
-                </p>
-              )}
-            </div>
+            {eraseControl}
             <div className="flex flex-wrap gap-2">
               <button className={primary} onClick={pull} disabled={dark ? !asset : !target || !vh}>
                 <CloudDownload size={17} />
@@ -1030,15 +1082,47 @@ export default function WebFlasher() {
                 </label>
               )}
               {!uf && (
-                <label className="flex items-center gap-2">
-                  <input
-                    type="checkbox"
-                    checked={autoMonitor}
-                    onChange={(e) => setAutoMonitor(e.target.checked)}
-                  />
-                  {t("Apri il monitor seriale dopo il flash", "Open serial monitor after flashing")}{" "}
-                  · 115200 baud
-                </label>
+                <>
+                  {eraseControl}
+                  <div className="space-y-1 rounded-xl border border-[#45474e] bg-[#191b20] p-3">
+                    <label className="flex items-center gap-2 font-semibold">
+                      <input
+                        type="checkbox"
+                        className="size-4 accent-[#b22222]"
+                        checked={readback}
+                        onChange={(e) => {
+                          setReadback(e.target.checked);
+                          setConfirmed(false);
+                          setErase("");
+                        }}
+                      />
+                      {t("Verifica SHA-256 dopo la scrittura", "Verify SHA-256 after writing")}
+                    </label>
+                    <p className={sub}>
+                      {readback
+                        ? t(
+                            "Rilegge la flash via USB. Disattiva per la verifica rapida MD5 sul chip.",
+                            "Reads back the flash over USB. Turn off for fast on-chip MD5 verification.",
+                          )
+                        : t(
+                            "Verifica rapida MD5 sul chip. I controlli sul file prima della scrittura restano attivi.",
+                            "Fast on-chip MD5 verification. File checks before writing remain active.",
+                          )}
+                    </p>
+                  </div>
+                  <label className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={autoMonitor}
+                      onChange={(e) => setAutoMonitor(e.target.checked)}
+                    />
+                    {t(
+                      "Apri il monitor seriale dopo il flash",
+                      "Open serial monitor after flashing",
+                    )}{" "}
+                    · 115200 baud
+                  </label>
+                </>
               )}
               {file.install && (
                 <label className="block text-red-300">

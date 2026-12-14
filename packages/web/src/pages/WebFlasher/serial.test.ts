@@ -8,11 +8,14 @@ const mock = vi.hoisted(() => ({
   writeFlash: vi.fn(),
   disconnect: vi.fn(),
   setRTS: vi.fn(),
+  setDTR: vi.fn(),
+  flashMd5sum: vi.fn(),
 }));
 vi.mock("esptool-js", () => ({
   Transport: class {
     disconnect = mock.disconnect;
     setRTS = mock.setRTS;
+    setDTR = mock.setDTR;
   },
   ESPLoader: class {
     main = vi.fn();
@@ -23,6 +26,7 @@ vi.mock("esptool-js", () => ({
     }
     chip = mock.chip;
     getFlashSize = mock.getFlashSize;
+    flashMd5sum = mock.flashMd5sum;
     readFlash = mock.readFlash;
     writeFlash = mock.writeFlash;
   },
@@ -109,4 +113,62 @@ it("prints the loader, erase plan and verification in order", async () => {
     (s) => lines.push(s),
   );
   expect(lines.join("")).toMatch(/esptool-js.*Erase device.*0xc90000.*SHA-256 OK.*Reset RTS/s);
+});
+describe("Heltec V4 · post-write checks", () => {
+  it("releases BOOT, pulses reset and reports incomplete verification on a serial timeout", async () => {
+    mock.readFlash
+      .mockResolvedValueOnce(table())
+      .mockRejectedValueOnce(Error("No serial data received."));
+    const log: string[] = [];
+    const progress = vi.fn();
+    const result = await update({} as SerialPort, await image(), progress, 921600, (s) =>
+      log.push(s),
+    );
+    expect(result).toBe("unverified");
+    expect(progress).not.toHaveBeenCalledWith(100);
+    expect(log.join("")).toContain("No serial data received.");
+    expect(mock.setDTR).toHaveBeenCalledWith(false);
+    expect(mock.setDTR.mock.invocationCallOrder[0]).toBeLessThan(
+      mock.setRTS.mock.invocationCallOrder[0]!,
+    );
+    expect(mock.setRTS.mock.calls).toEqual([[true], [false]]);
+    expect(mock.setRTS.mock.invocationCallOrder[1]).toBeLessThan(
+      mock.disconnect.mock.invocationCallOrder[0]!,
+    );
+  });
+  it("uses the chip checksum without reading back the application when SHA is off", async () => {
+    mock.readFlash.mockResolvedValueOnce(table());
+    mock.flashMd5sum.mockResolvedValueOnce("d98d2da75706de440be495162121d9aa");
+    const result = await update({} as SerialPort, await image(), vi.fn(), 921600, vi.fn(), false);
+    expect(result).toBe("MD5");
+    expect(mock.readFlash.mock.calls).toEqual([[0x8000, 4096]]);
+    expect(mock.flashMd5sum).toHaveBeenCalledWith(0x10000, 4);
+    expect(mock.setRTS.mock.calls).toEqual([[true], [false]]);
+  });
+  it("checks all clean-install parts and blocks a confirmed checksum mismatch", async () => {
+    const app = await image();
+    const install = [0, 0xc90000].map((address) => ({ ...app, address }));
+    mock.getFlashSize.mockResolvedValueOnce(16384);
+    mock.flashMd5sum
+      .mockResolvedValueOnce("d98d2da75706de440be495162121d9aa")
+      .mockResolvedValueOnce("0".repeat(32));
+    await expect(
+      update({} as SerialPort, { ...app, install }, vi.fn(), 921600, vi.fn(), false),
+    ).rejects.toThrow("MD5");
+    expect(mock.flashMd5sum.mock.calls).toEqual([
+      [0, 4],
+      [0xc90000, 4],
+    ]);
+    expect(mock.readFlash).not.toHaveBeenCalled();
+    expect(mock.setRTS).not.toHaveBeenCalled();
+  });
+  it("does not boot an interrupted write", async () => {
+    mock.readFlash.mockResolvedValueOnce(table());
+    mock.writeFlash.mockRejectedValueOnce(Error("interrupted"));
+    await expect(update({} as SerialPort, await image(), vi.fn(), 921600)).rejects.toThrow(
+      "interrupted",
+    );
+    expect(mock.setRTS).not.toHaveBeenCalled();
+    expect(mock.disconnect).toHaveBeenCalledOnce();
+  });
 });

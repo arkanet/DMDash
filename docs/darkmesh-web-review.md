@@ -63,11 +63,16 @@ L'adattamento dei flussi [Android](https://github.com/meshtastic/Meshtastic-Andr
 | --- | --- |
 | ![Heltec V4 con ZIP DarkMesh e cancellazione selezionata](darkmesh-web/heltec.png) | ![Log esptool su mobile](darkmesh-web/terminal.png) |
 
+| Punto 3 · impostazioni iniziali | Punto 3 · cancellazione e verifica rapida su mobile |
+| --- | --- |
+| ![Opzioni dopo aver preparato lo ZIP Heltec V4](darkmesh-web/options.png) | ![Controlli e conferme a 390 px](darkmesh-web/step3mobile.png) |
+
 1. Avviare la radio senza tenere premuto BOOT. Chiudere eventuali terminali sulla stessa porta. In Chrome o Edge desktop scegliere **Rileva via USB** e autorizzare la porta. Il primo riquadro mostra VID e PID se disponibili, il tentativo in corso e l’esito.
 2. Se la radio risponde, controllare il target. OLED (`heltec-v4`) e TFT (`heltec-v4-tft`) condividono l’ID 110. In assenza di target occorre scegliere la variante. Se manca una risposta, **Leggi chip ESP** interroga la ROM e riavvia la scheda senza scrivere. Il risultato ESP32-S3 restringe l’elenco, ma serve ancora la scelta del modello. Se il selettore del browser è vuoto verificare cavo dati, porta e driver.
-3. Per aggiornare la sola applicazione lasciare disattivato **Erase device**. Per reinstallare da zero salvare prima chiavi e configurazione, spuntare **Erase device** e premere **Prepara firmware** oppure trascinare lo ZIP originale DarkMesh riconosciuto dal catalogo. Il BIN applicativo isolato non basta. Controllare target e partizioni prima di digitare il nome esatto e confermare la cancellazione.
+3. Per aggiornare la sola applicazione lasciare disattivato **Erase device**. Per reinstallare da zero salvare prima chiavi e configurazione, spuntare **Erase device** e premere **Prepara firmware** oppure trascinare lo ZIP originale DarkMesh riconosciuto dal catalogo. Anche dopo aver preparato il firmware si può cambiare **Erase device** al punto 3, sotto i baud. I due controlli sono sincronizzati. Il flasher riusa lo ZIP DarkMesh appena verificato. Per Meshtastic recupera le immagini dal manifest e controlla che l’applicazione sia la stessa. Il BIN applicativo isolato non basta. Controllare target e partizioni prima di digitare il nome esatto e confermare la cancellazione.
 4. Nello ZIP DarkMesh `heltec-v4-2.7.26.2871161.zip` l’immagine factory include bootloader, tabella e applicazione. Si scrive a `0x0`, LittleFS a `0xc90000` come indicato dalla tabella da 16 MiB. Lo ZIP non contiene un’immagine OTA secondaria. Dopo la cancellazione la relativa partizione resta vuota.
-5. Durante la scrittura il terminale riceve i messaggi di esptool. Dopo la rilettura SHA-256 e il reset RTS, la porta viene rilasciata e riaperta a 115200 baud se l’opzione è attiva. **Stop** libera la porta. Se il dispositivo si ripresenta con un’altra porta, usare **Apri porta** e verificare la versione avviata. [Implementazione di riferimento Meshtastic](https://github.com/meshtastic/web-flasher/blob/c6e0b6df23cbfed46dd8a8633aa5ef82a42f9cc7/stores/firmwareStore.ts#L1017-L1052).
+5. **Verifica SHA-256 dopo la scrittura** è attiva per impostazione predefinita. Il browser rilegge ogni immagine dalla flash. Disattivandola si usa il checksum MD5 calcolato dall’ESP32 per ciascuna immagine. La modalità rapida evita di trasferire di nuovo il firmware via USB. I controlli dei file in ingresso rimangono invariati.
+6. Durante la scrittura il terminale riceve i messaggi di esptool. A scrittura completata il flasher rilascia BOOT e invia un impulso RTS. Anche un timeout della verifica richiede il riavvio e genera un avviso di verifica incompleta. Una scrittura interrotta o un checksum discordante bloccano invece l’avvio automatico. Dopo il reset la porta viene rilasciata e riaperta a 115200 baud se l’opzione è attiva. **Stop** libera la porta. Se il dispositivo si ripresenta con un’altra porta, usare **Apri porta** e verificare la versione avviata. [Implementazione di riferimento Meshtastic](https://github.com/meshtastic/web-flasher/blob/c6e0b6df23cbfed46dd8a8633aa5ef82a42f9cc7/stores/firmwareStore.ts#L1017-L1052).
 
 ### Formati e controlli
 
@@ -92,7 +97,7 @@ Il catalogo visualizza il nome atteso prima del download. Per un file locale, tr
 | Unità UF2 | Lettura di `INFO_UF2.TXT`, Board-ID, versione e SoftDevice quando presenti. Ricontrollo prima della copia | Alcuni volumi condividono l'ID. Confermare sempre la variante. Se il browser non offre la scelta della cartella, scaricare il file e copiarlo manualmente |
 | nRF52840 | DFU su richiesta dopo il rilevamento seriale, oppure doppio RESET. Copia diretta o download UF2 | La disconnessione durante la chiusura del volume richiede verifica dopo il riavvio |
 | Manutenzione UF2 | Download separato delle immagini erase e bootloader disponibili nel manifest, con confronto SHA-256 | Nessuna applicazione automatica delle immagini di manutenzione |
-| ESP32, S2, S3, C3 e C6 | Scelta baud, aggiornamento con controllo chip e partizione, avanzamento, rilettura e verifica SHA-256 | La sola corrispondenza del chip non identifica la revisione della scheda |
+| ESP32, S2, S3, C3 e C6 | Scelta baud, aggiornamento con controllo chip e partizione, avanzamento, SHA-256 tramite rilettura oppure MD5 sul chip, reset automatico | La sola corrispondenza del chip non identifica la revisione della scheda |
 | Installazione completa ESP32 | Erase device con ZIP DarkMesh verificato (factory e LittleFS) oppure manifest Meshtastic (factory, OTA e filesystem). Richiede conferma e digitazione del target | Cancella configurazione e chiavi. Per DarkMesh la partizione OTA secondaria resta vuota |
 | Monitor seriale | Registro esptool in tempo reale, riapertura opzionale a 115200 baud dopo il reset, stop, pulizia e salvataggio degli ultimi 65.536 caratteri | Durante il flash la porta è riservata a esptool. Su UF2 aprire il monitor manualmente al riavvio |
 | Altri strumenti | Collegamento al flasher ufficiale con il target selezionato | Provisioning BLE, Fastboot e Rockchip restano esterni |
@@ -103,8 +108,9 @@ Riferimenti tecnici [DarkMesh Firmware 2.7.26-darkmesh](https://github.com/emp3r
 
 | Prova | Esito |
 | --- | --- |
-| Workspace | 530 test superati in 73 file. Lint, formato, TypeScript e build PWA superati |
+| Workspace | 534 test superati in 73 file. Lint, formato, TypeScript e build PWA superati |
 | Chromium | Home verificata a 320, 360, 375, 390, 430, 640, 768, 1024 e 1280 px. Verificati collegamento iOS, larghezza MAPS, filtri, trascinamento BIN e ZIP, preparazione firmware, rilevamento seriale XIAO e Heltec V4, ritentativo dopo avvio lento, conferme di cancellazione, log e riapertura seriale, comando DFU e copia RAK4631 con periferiche simulate |
+| Heltec V4 simulata a 921600 baud | Tre percorsi verificati in Chromium con lo ZIP reale. Installazione completa con SHA-256, installazione completa con MD5 e aggiornamento con errore simulato `No serial data received.` durante la rilettura. In tutti e tre i casi risultano il comando di reset e la riapertura del monitor. Nel terzo compare l’avviso di verifica incompleta |
 | PWA in Chromium | Nella build di produzione locale un solo manifest e service worker attivo. Nelle build di preview Vercel la PWA è disattivata per evitare i reindirizzamenti alla pagina di autenticazione |
 | Preview Vercel | Risposte HTTP 200 ZIP per Heltec V4, RAK4631 e XIAO nRF52840 Kit, release DarkMesh v2.7.26.2871161 |
 | Controllo separato delle immagini hardware | `node scripts/check-device-images.mjs --strict` rimane rosso. Con le medesime sorgenti, mancano 88 associazioni contro 89 su main. Restano 15 differenze fra enum locali e firmware. Le 62 associazioni esistenti puntano a file presenti |

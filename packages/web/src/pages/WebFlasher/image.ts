@@ -1,3 +1,6 @@
+import { md5 } from "@noble/hashes/legacy";
+import { bytesToHex } from "@noble/hashes/utils";
+
 const chips = new Map([
   [0, "ESP32"],
   [2, "ESP32-S2"],
@@ -149,6 +152,8 @@ function terminal(append: (text: string) => void) {
   return { clean() {}, write: append, writeLine: (line: string) => append(line + "\n") };
 }
 async function reboot(transport: import("esptool-js").Transport) {
+  // Keep GPIO0 released while EN is pulsed, so the ESP starts the application.
+  await transport.setDTR(false);
   await transport.setRTS(true);
   await new Promise((resolve) => setTimeout(resolve, 100));
   await transport.setRTS(false);
@@ -180,18 +185,29 @@ export async function update(
   progress: (pct: number) => void,
   baudrate = 115200,
   append: (text: string) => void = () => {},
-) {
+  readback = true,
+): Promise<"SHA-256" | "MD5" | "unverified"> {
   const { Transport, ESPLoader } = await import("esptool-js");
-  const transport = new Transport(port);
+  // esptool-js formats and retains every received packet even with tracing
+  // disabled. Avoid building multi-megabyte hex dumps during fast readback.
+  class FlashTransport extends Transport {
+    override trace() {}
+    override hexConvert() {
+      return "";
+    }
+  }
+  const transport = new FlashTransport(port);
   try {
     const loader = new ESPLoader({
       transport,
       romBaudrate: 115200,
       baudrate,
+      serialOptions: { baudRate: baudrate, bufferSize: 256 * 1024 },
       enableTracing: false,
       terminal: terminal(append),
     });
     await loader.main();
+    loader.FLASH_READ_TIMEOUT = 6000;
     if (loader.chip.CHIP_NAME !== image.chip)
       throw Error(loader.chip.CHIP_NAME + " ≠ " + image.chip);
     const parts = image.install ?? [
@@ -226,18 +242,37 @@ export async function update(
       compress: true,
       eraseAll: !!image.install,
       reportProgress: (index, done, total) =>
-        progress(Math.floor((80 * (index + done / total)) / parts.length)),
+        progress(Math.floor(((readback ? 80 : 95) * (index + done / total)) / parts.length)),
     });
+    const method = readback ? "SHA-256" : "MD5";
+    let verified = true;
     for (const [i, p] of parts.entries()) {
-      append("SHA-256 · " + p.name + "…\n");
-      const read = await loader.readFlash(p.address, p.bytes.length, (_, done, total) =>
-        progress(80 + Math.floor((19 * (i + done / total)) / parts.length)),
-      );
-      if ((await digest(new Uint8Array(read))) !== p.sha) throw Error("Readback SHA-256 " + p.name);
+      append(method + " · " + p.name + "…\n");
+      const expected = readback ? p.sha : bytesToHex(md5(p.bytes));
+      let actual: string;
+      try {
+        if (readback) {
+          const read = await loader.readFlash(p.address, p.bytes.length, (_, done, total) =>
+            progress(80 + Math.floor((19 * (i + done / total)) / parts.length)),
+          );
+          actual = await digest(new Uint8Array(read));
+        } else {
+          actual = await loader.flashMd5sum(p.address, p.bytes.length);
+        }
+      } catch (error) {
+        // A missing response after a completed write is not a hash mismatch.
+        // Leave the loader even if no verification result could be obtained.
+        verified = false;
+        append(method + " · " + String(error) + "\n");
+        break;
+      }
+      if (actual !== expected) throw Error("Readback " + method + " ≠ " + p.name);
     }
-    append("SHA-256 OK · Reset RTS\n");
+    append(method + (verified ? " OK" : " ?") + " · Reset RTS\n");
     await reboot(transport);
+    if (!verified) return "unverified";
     progress(100);
+    return method;
   } finally {
     await transport.disconnect();
   }
