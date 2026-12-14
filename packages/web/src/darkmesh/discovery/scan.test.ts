@@ -1,0 +1,172 @@
+import { create, toBinary } from "@bufbuild/protobuf";
+import { Protobuf } from "@meshtastic/core";
+import { useDeviceStore, useAppStore, type Device } from "@core/stores";
+import { afterEach, beforeEach, it, expect, vi } from "vitest";
+import { collector, median, rank } from "./collect";
+import { observeRadio, cancel, scan, pending, ready, useScan } from "./scan";
+
+const packet = (from: number, id: number, extra = {}) =>
+  create(Protobuf.Mesh.MeshPacketSchema, {
+    from,
+    id,
+    rxRssi: -89,
+    payloadVariant: {
+      case: "decoded",
+      value: { portnum: Protobuf.Portnums.PortNum.TEXT_MESSAGE_APP },
+    },
+    ...extra,
+  });
+it("counts RF only, deduplicates per source and keeps missing readings distinct", () => {
+  const c = collector(1, true);
+  [
+    packet(1, 1),
+    packet(2, 1, { viaMqtt: true }),
+    packet(2, 1, { channel: 1 }),
+    packet(2, 1),
+    packet(2, 1),
+    packet(3, 1, { rxRssi: 0 }),
+  ].forEach(c.receive);
+  expect(c.result("test", 10)).toMatchObject({
+    heard: 2,
+    packets: 2,
+    duplicates: 1,
+    snr: 0,
+    rssi: -89,
+  });
+  expect(median([-8, 0, 1, 3])).toBe(0.5);
+  expect(median([])).toBeUndefined();
+});
+it("promotes a reported neighbor on reception and ranks unique nodes first", () => {
+  const c = collector(1, false);
+  const payload = toBinary(
+    Protobuf.Mesh.NeighborInfoSchema,
+    create(Protobuf.Mesh.NeighborInfoSchema, { neighbors: [{ nodeId: 3 }, { nodeId: 1 }] }),
+  );
+  c.receive(
+    packet(2, 1, {
+      payloadVariant: {
+        case: "decoded",
+        value: { portnum: Protobuf.Portnums.PortNum.NEIGHBORINFO_APP, payload },
+      },
+    }),
+  );
+  expect(c.result("A", 10)).toMatchObject({ heard: 1, reported: 1 });
+  c.receive(packet(3, 2));
+  const r = c.result("B", 10);
+  expect(r).toMatchObject({ heard: 2, reported: 0 });
+  expect([collector(1, true).result("C", 10), r].sort(rank)[0]).toBe(r);
+});
+let d: Device;
+let writes: Protobuf.Config.Config_LoRaConfig[];
+let reconnect: boolean;
+const unsub = vi.fn();
+function link() {
+  const instance = {
+    events: {
+      onMeshPacket: { subscribe: () => unsub },
+      onMyNodeInfo: { subscribe: (fn: Function) => fn({ myNodeNum: 42 }) },
+      onChannelPacket: { subscribe: (fn: Function) => fn({ index: 0 }) },
+      onConfigPacket: { subscribe: (fn: Function) => fn({ payloadVariant: { case: "lora" } }) },
+    },
+    setConfig: async (c: Protobuf.Config.Config) => {
+      if (c.payloadVariant.case === "lora") writes.push(c.payloadVariant.value);
+      return 1;
+    },
+    commitEditSettings: async () => {
+      if (reconnect) d = { ...d, config: { ...d.config, lora: writes.at(-1) }, connection: link() };
+      return 1;
+    },
+  } as unknown as NonNullable<Device["connection"]>;
+  observeRadio(instance);
+  return instance;
+}
+beforeEach(() => {
+  vi.useFakeTimers();
+  localStorage.clear();
+  writes = [];
+  reconnect = true;
+  d = {
+    myNodeNum: 42,
+    connectionId: 7,
+    connectionPhase: "configured",
+    connection: link(),
+    config: {
+      lora: create(Protobuf.Config.Config_LoRaConfigSchema, {
+        usePreset: true,
+        region: 3,
+        channelNum: 8,
+        hopLimit: 4,
+        txEnabled: true,
+      }),
+    },
+    changeRegistry: { changes: new Map() },
+    channels: new Map([[0, { role: 1, settings: { name: "", psk: new Uint8Array([1]) } }]]),
+  } as unknown as Device;
+  vi.spyOn(useAppStore, "getState").mockReturnValue({ selectedDeviceId: 2 } as ReturnType<
+    typeof useAppStore.getState
+  >);
+  vi.spyOn(useDeviceStore, "getState").mockReturnValue({
+    getDevice: () => d,
+    updateSavedConnection: vi.fn(),
+  } as unknown as ReturnType<typeof useDeviceStore.getState>);
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+it("does not retune a private primary, and listens without writes", async () => {
+  d.channels.get(0)!.settings!.name = "private";
+  expect(ready(d)).toBe(false);
+  await scan(d, [4], 10);
+  expect(writes).toHaveLength(0);
+  const job = scan(d, [], 10);
+  await vi.advanceTimersByTimeAsync(11000);
+  await job;
+  expect(writes).toHaveLength(0);
+  expect(unsub).toHaveBeenCalledOnce();
+});
+it("restores preset, slot and TX on stop and keeps unrelated settings", async () => {
+  const job = scan(d, [4, 5], 10);
+  await vi.advanceTimersByTimeAsync(2000);
+  cancel();
+  await vi.advanceTimersByTimeAsync(2000);
+  await job;
+  expect(writes).toMatchObject([
+    { modemPreset: 4, channelNum: 0, txEnabled: false, hopLimit: 4 },
+    { modemPreset: 0, channelNum: 8, txEnabled: true, hopLimit: 4 },
+  ]);
+  expect(pending(42)).toBe(false);
+});
+it("rejects stale config after timeout and allows recovery on a fresh connection", async () => {
+  reconnect = false;
+  const job = scan(d, [4], 10);
+  await vi.advanceTimersByTimeAsync(70000);
+  await job;
+  expect(pending(42)).toBe(true);
+  expect(useScan.getState().error).toContain("Reconnect");
+  d = { ...d, config: { ...d.config, lora: writes[0] }, connection: link() };
+  reconnect = true;
+  const restore = scan(d, [], 0, true);
+  await vi.advanceTimersByTimeAsync(1000);
+  await restore;
+  expect(pending(42)).toBe(false);
+  expect(writes.at(-1)?.txEnabled).toBe(true);
+});
+it("completes two presets and restores after the second reconnect", async () => {
+  const job = scan(d, [4, 5], 10);
+  await vi.advanceTimersByTimeAsync(23000);
+  await job;
+  expect(writes.map((item) => item.modemPreset)).toEqual([4, 5, 0]);
+  expect(useScan.getState().latest?.results.map((r) => r.seconds)).toEqual([10, 10]);
+  expect(pending(42)).toBe(false);
+});
+it("never restores to a different radio on the same connection", async () => {
+  const job = scan(d, [4], 10);
+  await vi.advanceTimersByTimeAsync(1500);
+  d = { ...d, myNodeNum: 999, connection: link() };
+  await vi.advanceTimersByTimeAsync(1500);
+  await job;
+  expect(writes).toHaveLength(1);
+  expect(pending(42)).toBe(true);
+  expect(pending(999)).toBe(false);
+});

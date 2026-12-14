@@ -1,3 +1,4 @@
+import { observeRadio } from "@app/darkmesh/discovery/scan";
 import type {
   Connection,
   ConnectionId,
@@ -561,6 +562,7 @@ export function useConnections() {
 
       setSelectedDevice(deviceId);
       device.addConnection(meshDevice); // This stores meshDevice in Device.connection
+      observeRadio(meshDevice);
       subscribeAll(device, meshDevice, messageStore, nodeDB);
 
       // Store transport locally for cleanup (BT/Serial only)
@@ -813,7 +815,7 @@ export function useConnections() {
             ).getDevices;
 
             if (getDevices) {
-              const known = await getDevices();
+              const known = await getDevices.call(navigator.bluetooth);
               if (known && known.length > 0 && conn.deviceId) {
                 bleDevice = known.find((d: BluetoothDevice) => d.id === conn.deviceId);
               }

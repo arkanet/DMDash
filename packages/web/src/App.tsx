@@ -1,3 +1,5 @@
+import { useScan, pending, scan, ready } from "./darkmesh/discovery/scan";
+import { ScanProgress } from "./darkmesh/discovery/Discovery";
 import { DeviceWrapper } from "@app/DeviceWrapper.tsx";
 import { PwaInstallBanner } from "@components/PwaInstallBanner.tsx";
 import { ThemeDocumentController } from "@components/ThemeDocumentController.tsx";
@@ -288,7 +290,8 @@ export function App() {
       ? device
       : undefined;
   const shouldRedirectToConnections = shouldGuardLostConnection && !isHoldingLostConnectionGrace;
-  useCommandPaletteShortcut(Boolean(deviceForAppShell));
+  const scanning = useScan((s) => s.phase !== "idle");
+  useCommandPaletteShortcut(Boolean(deviceForAppShell) && !scanning);
 
   useEffect(() => {
     if (hasUsableDevice || isPublicStandaloneRoute || isConnectionsRoute) {
@@ -393,6 +396,7 @@ export function App() {
         }}
       /> */}
       <Toaster />
+      <ScanProgress />
       <PwaInstallBanner />
       <LostConnectionDialog
         notice={lostConnectionNotice}
@@ -406,6 +410,22 @@ export function App() {
       ) : null}
       <DeviceWrapper deviceId={selectedDeviceId}>
         <div className="mobile-viewport-fill flex h-full min-h-0 w-full flex-col bg-background-primary text-text-primary">
+          {!scanning && device?.myNodeNum && pending(device.myNodeNum) && hasUsableDevice ? (
+            <div
+              role="alert"
+              className="flex flex-wrap items-center justify-center gap-3 bg-amber-100 px-4 py-2 text-sm text-black"
+            >
+              Local Mesh Discovery · !{device.myNodeNum.toString(16)} · LoRa
+              <button
+                type="button"
+                className="underline disabled:opacity-60"
+                disabled={!ready(device)}
+                onClick={() => void scan(device, [], 0, true)}
+              >
+                Restore / Ripristina
+              </button>
+            </div>
+          ) : null}
           <SidebarProvider>
             <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
               {isConnectionsRoute ? (
