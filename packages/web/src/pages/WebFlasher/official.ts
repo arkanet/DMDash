@@ -5,8 +5,16 @@ import { application } from "./catalog";
 import { digest, fullInstall, type Firmware } from "./image";
 
 export const api = "https://api.meshtastic.org";
-const nightly = "https://nightly.meshtastic.org";
-const release = "https://release.meshtastic.org/";
+function releaseFile(choice: VersionChoice, asset: string) {
+  return (
+    "/api/firmware?" +
+    new URLSearchParams({
+      source: choice.nightly ? "nightly" : "release",
+      tag: choice.version,
+      asset,
+    })
+  );
+}
 export async function json<T>(url: string): Promise<T> {
   const r = await fetch(url, { signal: AbortSignal.timeout(15000) });
   if (!r.ok) throw Error("HTTP " + r.status + " · " + url);
@@ -24,12 +32,12 @@ export type VersionChoice = {
   version: string;
   label: string;
   notes?: string;
-  url: string;
+  nightly?: boolean;
 };
 export async function versions() {
   const [all, dev] = await Promise.all([
     json<{ releases: { stable: Version[]; alpha: Version[] } }>(api + "/github/firmware/list"),
-    json<Version>(nightly + "/index.json").catch(() => undefined),
+    json<Version>("/api/firmware?source=nightly&asset=index.json").catch(() => undefined),
   ]);
   const choices: VersionChoice[] = [];
   for (const [channel, items] of [
@@ -44,7 +52,7 @@ export async function versions() {
           version,
           label: channel + " · " + version,
           notes: item.release_notes,
-          url: channel === "Nightly" ? nightly : release + version,
+          nightly: channel === "Nightly",
         });
     }
   }
@@ -71,7 +79,6 @@ export async function preview(number: string): Promise<VersionChoice> {
     version: build.version,
     label: "PR #" + number + " · " + build.version,
     notes: build.pr.title + " · " + build.pr.head_sha,
-    url: "",
     build,
   };
 }
@@ -106,25 +113,35 @@ async function archive(build: Build, platform: string) {
     return new Uint8Array(data);
   };
 }
-export async function officialTargets({ version, url, build }: VersionChoice) {
-  if (build)
-    return build.targets.filter((t) => /^(esp32(s[23]|c[36])?|nrf52840|rp2040)$/.test(t.platform));
-  const m = await json<{ targets: Target[]; version: string }>(
-    url + "/firmware-" + version + ".json",
-  );
-  if (m.version !== version) throw Error("Release");
-  return m.targets.filter((t) => /^(esp32(s[23]|c[36])?|nrf52840|rp2040)$/.test(t.platform));
+export function supportedPlatform(name: string) {
+  return /^(esp32(s[23]|c[36])?|nrf52840|rp2040)$/.test(name.toLowerCase().replace("-", ""));
+}
+
+export async function officialTargets(choice: VersionChoice) {
+  const { version, build } = choice;
+  const manifest =
+    build ??
+    (await json<{ targets: Target[]; version: string }>(
+      releaseFile(choice, "firmware-" + version + ".json"),
+    ));
+  if (manifest.version !== version) throw Error("Release");
+  const targets = manifest.targets
+    .filter((t) => t.board && supportedPlatform(t.platform))
+    .map((t) => ({ board: t.board, platform: t.platform.toLowerCase().replace("-", "") }));
+  if (!targets.length) throw Error("Meshtastic · no supported targets");
+  return targets;
 }
 export async function official(
-  { version, url, build }: VersionChoice,
+  choice: VersionChoice,
   target: Target,
   clean: boolean,
 ): Promise<Firmware> {
+  const { version, build } = choice;
   const prefix = "firmware-" + target.board + "-" + version;
   const entryFromZip = build ? await archive(build, target.platform) : undefined;
   const manifest: Manifest = entryFromZip
     ? JSON.parse(new TextDecoder().decode(entryFromZip(prefix + ".mt.json")))
-    : await json<Manifest>(url + "/" + prefix + ".mt.json");
+    : await json<Manifest>(releaseFile(choice, prefix + ".mt.json"));
   if (manifest.version !== version || manifest.platformioTarget !== target.board)
     throw Error("Manifest · " + prefix);
   async function get(entry?: Entry) {
@@ -133,7 +150,9 @@ export async function official(
     let bytes: Uint8Array<ArrayBuffer>;
     if (entryFromZip) bytes = entryFromZip(entry.name);
     else {
-      const r = await fetch(url + "/" + entry.name, { signal: AbortSignal.timeout(45000) });
+      const r = await fetch(releaseFile(choice, entry.name), {
+        signal: AbortSignal.timeout(45000),
+      });
       if (!r.ok) throw Error("HTTP " + r.status + " · " + entry.name);
       bytes = new Uint8Array(await r.arrayBuffer());
     }

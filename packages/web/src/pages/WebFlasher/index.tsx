@@ -30,6 +30,7 @@ import {
   json,
   official,
   officialTargets,
+  supportedPlatform,
   versions,
   preview,
   type Target,
@@ -87,6 +88,8 @@ export default function WebFlasher() {
   const [hardware, setHardware] = useState<Hardware[]>([]);
   const [releases, setReleases] = useState<VersionChoice[]>([]);
   const [targets, setTargets] = useState<Target[]>([]);
+  const [catalogFailed, setCatalogFailed] = useState(false);
+  const [attempt, retryCatalog] = useState(0);
   const [source, setSource] = useState("DarkMesh");
   const [version, setVersion] = useState("");
   const [board, setBoard] = useState("");
@@ -155,7 +158,8 @@ export default function WebFlasher() {
     }
   }
   const [refresh, reload] = useState(0);
-  const [warning, warn] = useState("");
+  const [hardwareFailed, setHardwareFailed] = useState(false);
+  const [assetsFailed, setAssetsFailed] = useState(false);
   const port = useRef<SerialPort | undefined>(undefined);
   const abort = useRef<AbortController | undefined>(undefined);
   const modal = useRef<HTMLDialogElement>(null);
@@ -180,7 +184,17 @@ export default function WebFlasher() {
   const isUf2 = (name: string) => /^(nrf|rp)/i.test(name);
   const detected = (radio || mounted) && matches.length > 0;
   const allow = (b: string) => !detected || matches.some((v) => baseBoard(v) === baseBoard(b));
-  const list = [...new Set(dark ? assets.map((a) => a.target) : targets.map((a) => a.board))]
+  // The registry remains selectable while a release is loading or has no manifest.
+  // Downloads, however, always require the exact board in this release.
+  const boards = dark
+    ? assets.map((a) => a.target)
+    : targets.length
+      ? targets.map((t) => t.board)
+      : hardware.filter((h) => supportedPlatform(h.architecture)).map((h) => h.platformioTarget);
+  const warning = [hardwareFailed && "Hardware API", dark && assetsFailed && "DarkMesh API"]
+    .filter(Boolean)
+    .join(" · ");
+  const list = [...new Set(boards)]
     .filter(
       (b) =>
         allow(b) &&
@@ -202,23 +216,27 @@ export default function WebFlasher() {
     "https://flasher.meshtastic.org/" + (board ? "?device=" + encodeURIComponent(board) : "");
   useEffect(() => {
     let active = true;
-    warn("");
-    void Promise.allSettled([
-      json<Hardware[]>(api + "/resource/deviceHardware"),
-      json<Parameters<typeof catalog>[0]>(darkApi).then(catalog),
-    ]).then(([h, a]) => {
-      if (!active) return;
-      if (h.status === "fulfilled") setHardware(h.value);
-      if (a.status === "fulfilled") setAssets(a.value);
-      warn(
-        [
-          h.status === "rejected" ? "Hardware API" : "",
-          a.status === "rejected" || !a.value.length ? "DarkMesh API" : "",
-        ]
-          .filter(Boolean)
-          .join(" · "),
-      );
-    });
+    setHardwareFailed(false);
+    setAssetsFailed(false);
+    void json<Hardware[]>(api + "/resource/deviceHardware")
+      .then((items) => {
+        if (!active) return;
+        if (Array.isArray(items) && items.length) setHardware(items);
+        else setHardwareFailed(true);
+      })
+      .catch(() => {
+        if (active) setHardwareFailed(true);
+      });
+    void json<Parameters<typeof catalog>[0]>(darkApi)
+      .then(catalog)
+      .then((items) => {
+        if (!active) return;
+        if (items.length) setAssets(items);
+        else setAssetsFailed(true);
+      })
+      .catch(() => {
+        if (active) setAssetsFailed(true);
+      });
     return () => {
       active = false;
       abort.current?.abort();
@@ -271,27 +289,52 @@ export default function WebFlasher() {
       setBusy("");
     }
   }
-  async function changeRelease(release: VersionChoice) {
+  // Catalogue requests must not disable the USB controls or the hardware picker.
+  // A late response from another source/release must never enable a download.
+  useEffect(() => {
+    if (dark || releases.length) return;
+    let active = true;
+    void versions()
+      .then((items) => {
+        if (!active) return;
+        if (!items.length) throw Error("Meshtastic API");
+        setReleases(items);
+        setVersion(items[0]!.version);
+      })
+      .catch(() => {
+        if (active) setCatalogFailed(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [dark, releases.length, attempt]);
+  useEffect(() => {
+    if (dark || !vh) return;
+    let active = true;
+    void officialTargets(vh)
+      .then((items) => {
+        if (active) setTargets(items);
+      })
+      .catch(() => {
+        if (active) setCatalogFailed(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [dark, vh, attempt]);
+  function changeRelease(next: string) {
+    reset();
     setTargets([]);
-    setVersion(release.version);
-    const next = await officialTargets(release);
-    setTargets(next);
+    setCatalogFailed(false);
+    setVersion(next);
   }
   function changeSource(next: string) {
-    reset();
+    if (next === source) return;
+    changeRelease("");
     setSource(next);
-    setTargets([]);
     setReleases([]);
     setSearch("");
     setFamily("");
-    setVersion("");
-    if (next === "Meshtastic")
-      void run("Catalog", async () => {
-        const all = await versions();
-        setReleases(all);
-        if (!all[0]) throw Error("Meshtastic API");
-        await changeRelease(all[0]);
-      });
   }
   function find(rom = false) {
     clearDetection();
@@ -736,6 +779,15 @@ export default function WebFlasher() {
                 ))}
               </select>
             </label>
+            {!dark && (
+              <p className={sub}>
+                {targets.length
+                  ? "Meshtastic · " + version
+                  : t("Registro hardware Meshtastic", "Meshtastic hardware registry")}
+                {" · "}
+                {list.length} {t("schede", "boards")}
+              </p>
+            )}
             {board ? (
               <div className="flex items-center gap-3 break-words">
                 {meta && (
@@ -776,16 +828,9 @@ export default function WebFlasher() {
               <select
                 aria-label="Release"
                 className={field}
-                disabled={dark && !choices.length}
+                disabled={dark ? !choices.length : !releases.length}
                 value={dark ? (asset?.tag ?? "") : version}
-                onChange={(e) => {
-                  reset();
-                  if (dark) setVersion(e.target.value);
-                  else
-                    void run("Manifest", () =>
-                      changeRelease(releases.find((r) => r.version === e.target.value)!),
-                    );
-                }}
+                onChange={(e) => changeRelease(e.target.value)}
               >
                 {dark ? (
                   choices.length ? (
@@ -797,6 +842,12 @@ export default function WebFlasher() {
                         : t("Scegli prima la scheda", "Select a board first")}
                     </option>
                   )
+                ) : !releases.length ? (
+                  <option value="">
+                    {catalogFailed
+                      ? t("Catalogo non disponibile", "Catalog unavailable")
+                      : t("Caricamento…", "Loading…")}
+                  </option>
                 ) : (
                   releases.map((r) => (
                     <option key={r.label} value={r.version}>
@@ -806,6 +857,38 @@ export default function WebFlasher() {
                 )}
               </select>
             </label>
+            {!dark && !targets.length && (
+              <div role="status" className={sub}>
+                {catalogFailed ? (
+                  <>
+                    {t(
+                      "Catalogo della release non disponibile. Puoi scegliere un’altra release o caricare un file locale.",
+                      "Release catalog unavailable. Choose another release or load a local file.",
+                    )}{" "}
+                    <button
+                      className="underline"
+                      onClick={() => {
+                        setCatalogFailed(false);
+                        retryCatalog((n) => n + 1);
+                      }}
+                    >
+                      {t("Riprova", "Retry")}
+                    </button>
+                  </>
+                ) : (
+                  t("Caricamento schede Meshtastic…", "Loading Meshtastic boards…")
+                )}
+              </div>
+            )}
+            {!dark && board && targets.length > 0 && !target && (
+              <p role="status" className="break-words text-amber-300">
+                {board} ·{" "}
+                {t(
+                  "Scheda assente in questa release. Cambia release o scheda.",
+                  "Board unavailable in this release. Change release or board.",
+                )}
+              </p>
+            )}
             {!dark && (
               <details>
                 <summary className="cursor-pointer">
@@ -831,7 +914,7 @@ export default function WebFlasher() {
                           build,
                           ...old.filter((r) => !r.build && r.version !== build.version),
                         ]);
-                        await changeRelease(build);
+                        changeRelease(build.version);
                       })
                     }
                   >

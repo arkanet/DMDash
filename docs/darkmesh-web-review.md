@@ -60,6 +60,18 @@ L'adattamento dei flussi [Android](https://github.com/meshtastic/Meshtastic-Andr
 
 ## Web Flasher
 
+### Scelta della scheda e del firmware
+
+Si può scegliere prima la scheda o prima la sorgente. Passando da DarkMesh a Meshtastic e viceversa, il modello resta selezionato. Cambiare sorgente, release o scheda azzera il file preparato e le conferme. Se la variante manca nella release, **Prepara firmware** resta disattivato. Non viene sostituita con una variante simile.
+
+| Meshtastic su desktop | Meshtastic su mobile |
+| --- | --- |
+| ![Heltec V4 nella release stabile](darkmesh-web/meshtastic.png) | ![Selezione su schermo da 390 px](darkmesh-web/meshtastic390.png) |
+
+Il menu Hardware usa il registro Meshtastic durante il caricamento, poi mostra le varianti ESP32, nRF52840 e RP2040 della release. Restano attivi i vincoli del dispositivo rilevato. Se il manifest manca, si può selezionare la scheda, riprovare, scegliere un’altra versione o caricare un file locale. Il registro da solo non abilita il download.
+
+Vite e Vercel servono i manifest e i file di release e nightly tramite `/api/firmware`. La funzione accetta solo nomi e versioni previsti sui due server Meshtastic e non segue reindirizzamenti. La pagina continua a controllare il modello, la versione e le impronte dei file. Un hosting esclusivamente statico richiede il caricamento locale.
+
 | Prima versione della PR | Versione attuale |
 | --- | --- |
 | ![Aggiornamento ESP32](darkmesh-web/flasher.png) | ![BIN Heltec V4 trascinato nella pagina](darkmesh-web/drop.png) |
@@ -124,8 +136,9 @@ Riferimenti tecnici [DarkMesh Firmware 2.7.26-darkmesh](https://github.com/emp3r
 
 | Prova | Esito |
 | --- | --- |
-| Workspace | 534 test superati in 73 file. Lint, formato, TypeScript e build PWA superati |
+| Workspace | 540 test superati in 75 file. Lint, formato, TypeScript e build PWA superati |
 | Chromium | Home verificata a 320, 360, 375, 390, 430, 640, 768, 1024 e 1280 px. Verificati collegamento iOS, larghezza MAPS, filtri, trascinamento BIN e ZIP, preparazione firmware, rilevamento seriale XIAO e Heltec V4, ritentativo dopo avvio lento, conferme di cancellazione, log e riapertura seriale, comando DFU e copia RAK4631 con periferiche simulate |
+| Cataloghi in Chromium | Con le risposte delle API hardware e versioni salvate per la prova, verificato il passaggio da DarkMesh a Meshtastic e ritorno. Il proxy ha scaricato i manifest reali con 125 varianti per 2.7.26.54e0d8d e 157 per 2.8.3.65961e2. Per 2.7.15.567b8ea il manifest ha restituito HTTP 404 e il selettore ha mantenuto 122 modelli dal registro. Preparati i file reali per Heltec V4 (aggiornamento e installazione completa), RAK4631 e Pico senza scrivere sulle radio |
 | Heltec V4 simulata a 921600 baud | Tre percorsi verificati in Chromium con lo ZIP reale. Installazione completa con SHA-256, installazione completa con MD5 e aggiornamento con errore simulato `No serial data received.` durante la rilettura. In tutti e tre i casi risultano il comando di reset e la riapertura del monitor. Nel terzo compare l’avviso di verifica incompleta |
 | PWA in Chromium | Nella build di produzione locale un solo manifest e service worker attivo. Nelle build di preview Vercel la PWA è disattivata per evitare i reindirizzamenti alla pagina di autenticazione |
 | Preview Vercel | Risposte HTTP 200 ZIP per Heltec V4, RAK4631 e XIAO nRF52840 Kit, release DarkMesh v2.7.26.2871161 |
