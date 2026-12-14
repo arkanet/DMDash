@@ -1,7 +1,7 @@
 {
   "page": {
-    "title": "Connect to device",
-    "description": "Add a device connection via HTTP, Bluetooth, or Serial. Your saved connections will be saved in your browser."
+    "title": "Connections",
+    "description": "Add a Bluetooth, USB or network radio. Connections are saved on this device."
   },
   "button": {
     "backToApp": "Back to app"
@@ -26,12 +26,33 @@
     "failed": "Failed to connect",
     "checkConnection": "Check your device or settings and try again",
     "defaultSet": "Default set",
-    "defaultConnection": "Default connection is now {{nameisconnected}}",
+    "defaultConnection": "Updated default for {{name}}",
     "deleted": "Deleted",
     "deletedByName": "{{name}} was removed",
     "pickConnectionAgain": "Could not connect. You may need to reselect the device/port.",
     "added": "Connection added",
     "savedByName": "{{name}} saved.",
     "savedCantConnect": "The connection was saved but could not connect."
-  }
+  },
+  "search": "Search name or address",
+  "shortSearch": "Search…",
+  "transports": "All transports",
+  "list": "List",
+  "cards": "Cards",
+  "noResults": "No results",
+  "tools": "Tools",
+  "guide": "Guide",
+  "states": {
+    "connected": "Connected",
+    "disconnected": "Disconnected",
+    "disconnecting": "Disconnecting",
+    "connecting": "Connecting",
+    "reconnecting": "Reconnecting",
+    "configuring": "Configuring",
+    "online": "Available",
+    "error": "Error"
+  },
+  "permitted": "Bluetooth devices permitted by this browser",
+  "remember": "Add to list",
+  "default": "Default"
 }

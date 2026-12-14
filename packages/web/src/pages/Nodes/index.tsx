@@ -1,3 +1,4 @@
+import { RxActivity } from "@app/darkmesh/RxActivity";
 import { LocationResponseDialog } from "@app/components/Dialog/LocationResponseDialog.tsx";
 import { urlOrIpv4Schema } from "@components/Dialog/AddConnectionDialog/validation.ts";
 import { TracerouteResponseDialog } from "@app/components/Dialog/TracerouteResponseDialog.tsx";
@@ -2163,6 +2164,7 @@ const NodesPage = (): JSX.Element => {
       mobileHeaderContent={<GatewayHeader />}
       contentClassName="md:overflow-hidden"
     >
+      <RxActivity />
       <div className="hidden pl-2 pt-2 md:flex md:flex-row">
         <div className="mr-2 flex-1">
           <Input

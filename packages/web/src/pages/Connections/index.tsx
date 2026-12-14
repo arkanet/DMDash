@@ -24,14 +24,19 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@components/UI/DropdownMenu.tsx";
-import { Separator } from "@components/UI/Separator.tsx";
+import useLocalStorage from "@core/hooks/useLocalStorage.ts";
 import { useToast } from "@core/hooks/useToast.ts";
 import { useDeviceStore } from "@core/stores";
 import { isNativeAppShell } from "@core/utils/nativeShell.ts";
+import { TransportWebBluetooth } from "@meshtastic/transport-web-bluetooth";
 import { useNavigate } from "@tanstack/react-router";
 import {
   ArrowLeft,
-  DownloadIcon,
+  Cpu,
+  LayoutGrid,
+  List,
+  Search,
+  BookOpen,
   ExternalLink,
   LinkIcon,
   MoreHorizontal,
@@ -44,6 +49,7 @@ import {
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
+const WebFlasher = lazy(() => import("../WebFlasher"));
 const AddConnectionDialog = lazy(
   () => import("@app/components/Dialog/AddConnectionDialog/AddConnectionDialog"),
 );
@@ -52,6 +58,8 @@ const DARKMESH_RETURN_LINKS = [
   { href: "https://darkmesh.neocities.org/", label: "DarkMesh" },
   { href: "https://github.com/arkanet/DMDash", label: "DMDash GIT" },
   { href: "https://t.me/meshtastic_roma", label: "LoRaMesh Roma" },
+  { href: "https://allqrmesh.vercel.app/", label: "QRMesh" },
+  { href: "https://meshnode.vercel.app/", label: "MeshNode" },
   { href: "https://maps.loracity.it", label: "MAPS" },
   { href: "https://mesh.loracity.it/", label: "BLOG" },
 ] as const;
@@ -63,6 +71,7 @@ const DARKMESH_DEMO_HREF = NATIVE_APP_BUILD ? "" : "https://dmdemo.arkantiko.com
 export const Connections = () => {
   const {
     connections,
+    addConnection,
     addConnectionAndConnect,
     connect,
     disconnect,
@@ -73,6 +82,10 @@ export const Connections = () => {
   } = useConnections();
   const { toast } = useToast();
   const navigate = useNavigate();
+  const [list, setList] = useLocalStorage("darkmesh.connections.list", true);
+  const [query, setQuery] = useState("");
+  const [transport, setTransport] = useState("all");
+  const [flash, setFlash] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
   const [pendingNavigationConnectionId, setPendingNavigationConnectionId] = useState<
     Connection["id"] | null
@@ -95,6 +108,26 @@ export const Connections = () => {
   const nativeAppShell = isNativeAppShell();
   const showWebClientActions = !NATIVE_APP_BUILD && !nativeAppShell;
   const { t } = useTranslation("connections");
+  const [permitted, setPermitted] = useState<BluetoothDevice[]>([]);
+  useEffect(() => {
+    if (!showWebClientActions || !("bluetooth" in navigator)) return;
+    let cancelled = false;
+    const bluetooth = navigator.bluetooth as Navigator["bluetooth"] & {
+      getDevices?: () => Promise<BluetoothDevice[]>;
+    };
+    void bluetooth
+      .getDevices?.()
+      .then((devices) => {
+        if (!cancelled) setPermitted(devices);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [showWebClientActions]);
+  const available = permitted.filter(
+    (device) => !connections.some((c) => c.type === "bluetooth" && c.deviceId === device.id),
+  );
   const goToDemo = () => {
     if (!DARKMESH_DEMO_HREF) {
       return;
@@ -133,7 +166,12 @@ export const Connections = () => {
   }, [connections, navigate, pendingNavigationConnectionId, pendingNavigationConnectionPhase]);
 
   const sorted = useMemo(() => {
-    const copy = [...connections];
+    const term = query.trim().toLowerCase();
+    const copy = connections.filter(
+      (c) =>
+        (transport === "all" || transport === c.type) &&
+        [c.name, formatConnectionSubtext(c)].some((v) => v.toLowerCase().includes(term)),
+    );
     return copy.sort((a, b) => {
       if (a.isDefault && !b.isDefault) {
         return -1;
@@ -143,12 +181,10 @@ export const Connections = () => {
       }
       const aConnected = a.status === "connected" || a.status === "configured";
       const bConnected = b.status === "connected" || b.status === "configured";
-      if (aConnected && !bConnected) {
-        return -1;
-      }
+      if (aConnected !== bConnected) return aConnected ? -1 : 1;
       return a.name.localeCompare(b.name);
     });
-  }, [connections]);
+  }, [connections, query, transport]);
 
   const hasConnectedDevice = useMemo(
     () =>
@@ -159,128 +195,133 @@ export const Connections = () => {
   );
 
   return (
-    <div className="min-h-full bg-[radial-gradient(circle_at_top,#611818_0%,#1f0d0d_33%,#090909_74%)] p-6 text-zinc-100">
-      <div className="mx-auto space-y-6">
-        <header className="rounded-[28px] border border-white/10 bg-[#141414]/92 p-5 shadow-[0_24px_80px_rgba(0,0,0,0.45)] backdrop-blur-sm">
-          <div className="flex flex-col gap-5">
-            <div className="grid items-start gap-4 md:grid-cols-[auto_1fr_auto]">
-              <div className="flex justify-center md:justify-start">
-                <img
-                  src="/darkmesh-dashboard-logo.png"
-                  alt="DarkMesh Dashboard"
-                  className="h-20 w-20 rounded-2xl border border-white/10 bg-black/80 p-2 shadow-[0_0_30px_rgba(255,255,255,0.06)]"
-                />
-              </div>
-              <div className="flex min-w-0 flex-col items-center gap-3">
-                <h1 className="max-w-full whitespace-normal break-words text-center text-[clamp(1.35rem,7vw,2.85rem)] font-semibold uppercase tracking-[0.16em] text-white">
-                  {t("page.title")}
-                </h1>
-                <div className="flex flex-wrap justify-center gap-2">
-                  {hasConnectedDevice ? (
-                    <Button
-                      variant="outline"
-                      onClick={() => navigate({ to: "/map" })}
-                      className="gap-2 border-white/15 bg-black/20 text-zinc-100 hover:bg-white/10 hover:text-white"
-                    >
-                      <ArrowLeft className="size-4" />
-                      {t("button.backToApp", "Back to app")}
-                    </Button>
-                  ) : null}
-                  <Button
-                    onClick={() => setAddOpen(true)}
-                    className="gap-2 border border-[#7a2424] bg-[#551717] text-zinc-100 hover:bg-[#6c1d1d]"
-                  >
-                    <RouterIcon className="size-5" />
-                    {t("button.addConnection")}
-                  </Button>
-                  {showWebClientActions ? (
-                    <>
-                      <a
-                        href={DARKMESH_IOS_INSTALL_HREF}
-                        className="inline-flex h-10 items-center justify-center gap-2 rounded-md border border-emerald-500/35 bg-emerald-950/60 px-4 py-2 text-sm font-medium text-zinc-100 transition-colors hover:bg-emerald-900/70 hover:text-white focus:outline-none focus:ring-2 focus:ring-slate-400 focus:ring-offset-2 dark:focus:ring-offset-slate-900"
-                      >
-                        <DownloadIcon className="size-4" />
-                        DarkMesh iOS
-                      </a>
-                      <Button
-                        onClick={goToDemo}
-                        className="gap-2 border border-white/15 bg-black/20 text-zinc-100 hover:bg-white/10 hover:text-white"
-                      >
-                        Demo
-                        <ExternalLink className="size-4" />
-                      </Button>
-                    </>
-                  ) : null}
-                </div>
-              </div>
-              <div className="flex justify-center md:justify-end">
-                <LanguageSwitcher />
-              </div>
-            </div>
-            <div className="flex flex-wrap items-center justify-evenly gap-2">
-              {DARKMESH_RETURN_LINKS.map((link) => (
-                <a
-                  key={link.href}
-                  href={link.href}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-2 rounded-full border border-[#7a2424] bg-[#2a0f0f] px-3 py-1.5 text-[0.75rem] font-semibold uppercase tracking-[0.14em] text-zinc-100 transition-colors hover:bg-[#3a1515]"
+    <div data-theme="dark" className="min-h-full bg-[#15161b] text-[#f2eff3]">
+      <header className="border-b border-[#393b43] bg-[#191c1e]">
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-2 px-4 py-4 sm:px-7">
+          <div className="flex items-center gap-3">
+            <img
+              src="/darkmesh-dashboard-logo.png"
+              alt=""
+              className="size-11 rounded-xl bg-black p-1"
+            />
+            <span className="text-xl font-semibold tracking-tight">
+              DarkMesh <span className="text-[#a5a4af] max-sm:hidden">Dashboard</span>
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            {hasConnectedDevice && (
+              <Button onClick={() => navigate({ to: "/map" })}>
+                <ArrowLeft className="size-4" />
+                {t("button.backToApp")}
+              </Button>
+            )}
+            <LanguageSwitcher className="max-sm:[&>span]:hidden" />
+          </div>
+        </div>
+      </header>
+      <div className="mx-auto max-w-6xl space-y-5 px-4 py-6 sm:px-7 sm:py-9">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <h1 className="flex items-center gap-3 text-2xl font-semibold sm:text-3xl">
+            {t("page.title")}
+            <span className="rounded-full bg-[#303239] px-3 py-1 text-sm text-[#e7e4e9]">
+              {connections.length}
+            </span>
+          </h1>
+          <Button
+            onClick={() => setAddOpen(true)}
+            className="gap-2 rounded-xl bg-[#b22222] px-5 text-white hover:bg-[#a42020] dark:bg-[#b22222] dark:text-white dark:hover:bg-[#a42020]"
+          >
+            <RouterIcon className="size-4" />
+            {t("button.addConnection")}
+          </Button>
+        </div>
+        {available.length > 0 && (
+          <details className="rounded-xl border border-[#393b43] bg-[#212329] p-4 text-sm">
+            <summary className="cursor-pointer">
+              {t("permitted")} · {available.length}
+            </summary>
+            {available.map((device) => (
+              <div key={device.id} className="mt-2 flex items-center justify-between gap-3">
+                <span className="truncate">{device.name || device.id}</span>
+                <Button
+                  variant="outline"
+                  onClick={() =>
+                    addConnection(
+                      {
+                        type: "bluetooth",
+                        name: device.name || device.id,
+                        deviceId: device.id,
+                        deviceName: device.name,
+                        transport: "web",
+                        gattServiceUUID: TransportWebBluetooth.ServiceUuid,
+                      },
+                      device,
+                    )
+                  }
                 >
-                  {link.label}
-                  <ExternalLink className="size-3.5" />
-                </a>
+                  {t("remember")}
+                </Button>
+              </div>
+            ))}
+          </details>
+        )}
+        {connections.length > 0 && (
+          <div className="flex flex-wrap gap-2">
+            <label className="flex min-w-48 flex-1 items-center gap-2 rounded-xl border border-[#393b43] bg-[#212329] px-3">
+              <Search className="size-4 text-zinc-400" />
+              <input
+                type="search"
+                className="h-10 w-full min-w-0 bg-transparent text-sm"
+                aria-label={t("search")}
+                placeholder={t("shortSearch")}
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+            </label>
+            <select
+              aria-label={t("transports")}
+              className="rounded-xl border border-[#393b43] bg-[#212329] px-3 text-sm"
+              value={transport}
+              onChange={(e) => setTransport(e.target.value)}
+            >
+              <option value="all">{t("transports")}</option>
+              <option value="bluetooth">Bluetooth</option>
+              <option value="serial">USB</option>
+              <option value="http">HTTP(S)</option>
+              <option value="tcp">TCP</option>
+            </select>
+            <div className="flex rounded-xl border border-[#393b43] bg-[#212329] p-1">
+              {[List, LayoutGrid].map((Icon, i) => (
+                <button
+                  key={i}
+                  type="button"
+                  aria-pressed={list === (i === 0)}
+                  aria-label={t(i === 0 ? "list" : "cards")}
+                  className="rounded-lg px-3 py-2 text-zinc-400 hover:text-white aria-pressed:bg-[#393b43] aria-pressed:text-white"
+                  onClick={() => setList(i === 0)}
+                >
+                  <Icon className="size-4" />
+                </button>
               ))}
             </div>
           </div>
-        </header>
-
-        <Separator className="bg-white/10" />
-
-        <div className="flex justify-center">
-          <button
-            type="button"
-            onClick={() => navigate({ to: "/guide" })}
-            className="inline-flex items-center gap-2 rounded-full border border-[#7a2424] bg-[#551717] px-6 py-3 text-sm font-semibold uppercase tracking-[0.16em] text-zinc-100 transition-colors hover:bg-[#6c1d1d] hover:text-white"
-          >
-            GUIDE
-            <LinkIcon className="size-4" />
-          </button>
-        </div>
-
-        <p className="w-full text-sm leading-6 text-zinc-300 md:text-base">
-          {t("page.description")}
-        </p>
-
+        )}
         {sorted.length === 0 ? (
-          <Card className="border-dashed border-white/15 bg-[#141414]/92 text-zinc-100">
-            <CardHeader>
-              <CardTitle className="text-lg">{t("noConnections.title")} </CardTitle>
-            </CardHeader>
-            <CardContent className="text-zinc-400">{t("noConnections.description")}</CardContent>
-            <CardFooter className="flex flex-wrap gap-3">
-              <Button
-                onClick={() => setAddOpen(true)}
-                className="gap-2 border border-[#7a2424] bg-[#551717] text-zinc-100 hover:bg-[#6c1d1d]"
-              >
-                <RouterIcon className="size-5" />
-                {t("button.addConnection")}
-              </Button>
-              {showWebClientActions ? (
-                <Button
-                  onClick={goToDemo}
-                  className="gap-2 border border-white/15 bg-black/20 text-zinc-100 hover:bg-white/10 hover:text-white"
-                >
-                  Demo
-                  <ExternalLink className="size-4" />
-                </Button>
-              ) : null}
-            </CardFooter>
-          </Card>
+          <section className="rounded-2xl border border-dashed border-[#494c56] bg-[#212329] px-6 py-10 text-center">
+            <RouterIcon className="mx-auto mb-4 size-9 text-[#85d1cf]" />
+            <h2 className="text-lg font-semibold">
+              {t(connections.length ? "noResults" : "noConnections.title")}
+            </h2>
+            <p className="mt-2 text-sm text-[#c2c2cb]">{t("page.description")}</p>
+          </section>
         ) : (
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 xl:grid-cols-3">
+          <div
+            className={list ? "space-y-2" : "grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3"}
+          >
             {sorted.map((c) => (
               <ConnectionCard
                 key={c.id}
+                list={list}
                 connection={c}
                 onConnect={async () => {
                   const ok = await connect(c.id, { allowPrompt: true });
@@ -371,6 +412,67 @@ export const Connections = () => {
           </div>
         )}
 
+        <section className="space-y-3 pt-3">
+          <h2 className="text-sm font-semibold uppercase tracking-widest text-[#a5a4af]">
+            {t("tools")}
+          </h2>
+          <div className="flex flex-wrap gap-3">
+            {showWebClientActions && (
+              <button
+                type="button"
+                className="flex min-w-48 flex-1 items-center gap-3 rounded-xl border border-[#393b43] bg-[#212329] p-4 text-left hover:border-[#85d1cf] aria-expanded:border-[#85d1cf]"
+                aria-expanded={flash}
+                onClick={() => setFlash(!flash)}
+              >
+                <Cpu className="size-6 text-[#85d1cf]" />
+                <span>
+                  Web Flasher<small className="block text-[#b8b7c1]">DarkMesh · Meshtastic</small>
+                </span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => navigate({ to: "/guide" })}
+              className="flex min-w-48 flex-1 items-center gap-3 rounded-xl border border-[#393b43] bg-[#212329] p-4 hover:border-[#85d1cf]"
+            >
+              <BookOpen className="size-6 text-[#85d1cf]" />
+              {t("guide")}
+            </button>
+          </div>
+          {showWebClientActions && (
+            <div hidden={!flash}>
+              {flash && (
+                <Suspense fallback={<progress />}>
+                  <WebFlasher />
+                </Suspense>
+              )}
+            </div>
+          )}
+        </section>
+        <footer className="flex flex-wrap items-center gap-x-5 gap-y-3 border-t border-[#393b43] py-5 text-sm text-[#b8b7c1]">
+          {showWebClientActions && (
+            <>
+              <a className="hover:text-white" href={DARKMESH_IOS_INSTALL_HREF}>
+                DarkMesh iOS
+              </a>
+              <button type="button" className="hover:text-white" onClick={goToDemo}>
+                Demo
+              </button>
+            </>
+          )}
+          {DARKMESH_RETURN_LINKS.map((link) => (
+            <a
+              key={link.href}
+              className="inline-flex items-center gap-1 hover:text-white"
+              href={link.href}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              {link.label}
+              <ExternalLink className="size-3" />
+            </a>
+          ))}
+        </footer>
         {addOpen ? (
           <Suspense fallback={null}>
             <AddConnectionDialog
@@ -415,7 +517,7 @@ function TypeBadge({ type }: { type: Connection["type"] }) {
           ? "Bluetooth"
           : "Serial";
   return (
-    <Badge variant="default" className="gap-1.5 border border-white/10 bg-white/5 text-zinc-100">
+    <Badge variant="outline" className="gap-1.5 border border-white/10 bg-white/5 text-zinc-100">
       <Icon className="h-3.5 w-3.5" />
       {label}
     </Badge>
@@ -423,6 +525,7 @@ function TypeBadge({ type }: { type: Connection["type"] }) {
 }
 
 function ConnectionCard({
+  list,
   connection,
   onConnect,
   onDisconnect,
@@ -431,6 +534,7 @@ function ConnectionCard({
   onRetry,
 }: {
   connection: Connection;
+  list: boolean;
   onConnect: () => Promise<boolean> | Promise<void>;
   onDisconnect: () => Promise<void> | Promise<void>;
   onSetDefault: () => void;
@@ -450,13 +554,17 @@ function ConnectionCard({
   const showRetryAction = isError || isRetrying;
 
   return (
-    <Card className="flex flex-col border-white/10 bg-[#141414]/92 text-zinc-100 shadow-[0_18px_40px_rgba(0,0,0,0.32)]">
-      <CardHeader className="pb-3">
+    <Card
+      className={`min-w-0 rounded-2xl dark:border-[#393b43] dark:bg-[#212329] dark:text-[#f2eff3] ${list ? "grid gap-3 p-4 grid-cols-[minmax(0,1fr)_auto] items-center lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_auto]" : "flex flex-col"}`}
+    >
+      <CardHeader className={list ? "min-w-0 p-0 col-span-2 lg:col-span-1" : "pb-3"}>
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
             <CardTitle className="flex items-center gap-2">
-              <Icon className="size-4 text-zinc-400" />
-              <span className="truncate">{connection.name}</span>
+              <Icon className="size-4 shrink-0 text-[#85d1cf]" />
+              <span className="truncate" title={connection.name}>
+                {connection.name}
+              </span>
               {connection.isDefault ? (
                 <Badge variant="secondary" className="gap-1 bg-[#2a0f0f] text-zinc-100">
                   <Star className="h-3.5 w-3.5 fill-yellow-500 text-yellow-500" />
@@ -464,7 +572,7 @@ function ConnectionCard({
                 </Badge>
               ) : null}
             </CardTitle>
-            <div className="mt-3 flex flex-wrap items-center gap-2 text-sm">
+            <div className="mt-2 flex flex-wrap items-center gap-2 text-sm">
               <TypeBadge type={connection.type} />
               <span className="truncate text-zinc-400">{formatConnectionSubtext(connection)}</span>
             </div>
@@ -524,7 +632,7 @@ function ConnectionCard({
           </div>
         </div>
       </CardHeader>
-      <CardContent className="pt-0">
+      <CardContent className={list ? "min-w-0 break-words p-0" : "pt-0"}>
         {isBusy ? <ConnectionProgressBar status={connection.status} /> : null}
         {connection.error ? (
           <p className={isBusy ? "mt-3 text-sm text-red-400" : "text-sm text-red-400"}>
@@ -541,7 +649,7 @@ function ConnectionCard({
           </p>
         )}
       </CardContent>
-      <CardFooter className="flex items-center gap-2 mt-auto">
+      <CardFooter className={list ? "justify-end p-0" : "mt-auto gap-2"}>
         {isConnected ? (
           <Button
             variant="subtle"
