@@ -31,6 +31,8 @@ import { isNativeAppShell } from "@core/utils/nativeShell.ts";
 import { TransportWebBluetooth } from "@meshtastic/transport-web-bluetooth";
 import { useNavigate } from "@tanstack/react-router";
 import {
+  Smartphone,
+  Play,
   ArrowLeft,
   Cpu,
   LayoutGrid,
@@ -53,6 +55,9 @@ const WebFlasher = lazy(() => import("../WebFlasher"));
 const AddConnectionDialog = lazy(
   () => import("@app/components/Dialog/AddConnectionDialog/AddConnectionDialog"),
 );
+
+const homeAction =
+  "inline-flex h-10 items-center justify-center gap-1.5 rounded-xl bg-[#b22222] px-2 text-sm font-medium text-white hover:bg-[#a42020] focus-visible:ring-2 focus-visible:ring-[#85d1cf] lg:grow";
 
 const DARKMESH_RETURN_LINKS = [
   { href: "https://darkmesh.neocities.org/", label: "DarkMesh" },
@@ -426,7 +431,7 @@ export const Connections = () => {
               >
                 <Cpu className="size-6 text-[#85d1cf]" />
                 <span>
-                  Web Flasher<small className="block text-[#b8b7c1]">DarkMesh · Meshtastic</small>
+                  Web Flasher<small className="block text-[#b8b7c1]">ESP32 · nRF52 · RP2040</small>
                 </span>
               </button>
             )}
@@ -449,21 +454,21 @@ export const Connections = () => {
             </div>
           )}
         </section>
-        <footer className="flex flex-wrap items-center gap-x-5 gap-y-3 border-t border-[#393b43] py-5 text-sm text-[#b8b7c1]">
+        <footer className="grid grid-cols-2 gap-2 border-t border-[#393b43] py-5 sm:grid-cols-3 lg:flex lg:flex-wrap">
           {showWebClientActions && (
             <>
-              <a className="hover:text-white" href={DARKMESH_IOS_INSTALL_HREF}>
-                DarkMesh iOS
+              <a className={homeAction} href={DARKMESH_IOS_INSTALL_HREF}>
+                <Smartphone className="size-4" /> DarkMesh iOS
               </a>
-              <button type="button" className="hover:text-white" onClick={goToDemo}>
-                Demo
+              <button type="button" className={homeAction} onClick={goToDemo}>
+                <Play className="size-4" /> Demo
               </button>
             </>
           )}
           {DARKMESH_RETURN_LINKS.map((link) => (
             <a
               key={link.href}
-              className="inline-flex items-center gap-1 hover:text-white"
+              className={homeAction}
               href={link.href}
               target="_blank"
               rel="noopener noreferrer"
