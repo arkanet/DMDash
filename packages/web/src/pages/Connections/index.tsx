@@ -31,8 +31,7 @@ import { isNativeAppShell } from "@core/utils/nativeShell.ts";
 import { TransportWebBluetooth } from "@meshtastic/transport-web-bluetooth";
 import { useNavigate } from "@tanstack/react-router";
 import {
-  Smartphone,
-  Play,
+  Download,
   ArrowLeft,
   Cpu,
   LayoutGrid,
@@ -57,7 +56,7 @@ const AddConnectionDialog = lazy(
 );
 
 const homeAction =
-  "inline-flex h-10 items-center justify-center gap-1.5 rounded-xl bg-[#b22222] px-2 text-sm font-medium text-white hover:bg-[#a42020] focus-visible:ring-2 focus-visible:ring-[#85d1cf] lg:grow";
+  "inline-flex h-10 items-center justify-center gap-1.5 rounded-xl bg-[#b22222] text-sm font-medium text-white hover:bg-[#a42020] focus-visible:ring-2 focus-visible:ring-[#85d1cf]";
 
 const DARKMESH_RETURN_LINKS = [
   { href: "https://darkmesh.neocities.org/", label: "DarkMesh" },
@@ -65,13 +64,12 @@ const DARKMESH_RETURN_LINKS = [
   { href: "https://t.me/meshtastic_roma", label: "LoRaMesh Roma" },
   { href: "https://allqrmesh.vercel.app/", label: "QRMesh" },
   { href: "https://meshnode.vercel.app/", label: "MeshNode" },
-  { href: "https://maps.loracity.it", label: "MAPS" },
   { href: "https://mesh.loracity.it/", label: "BLOG" },
+  { href: "https://maps.loracity.it", label: "MAPS" },
 ] as const;
 
 const NATIVE_APP_BUILD = import.meta.env.VITE_DARKMESH_NATIVE_APP === "true";
 const DARKMESH_IOS_INSTALL_HREF = NATIVE_APP_BUILD ? "" : "/install/ios";
-const DARKMESH_DEMO_HREF = NATIVE_APP_BUILD ? "" : "https://dmdemo.arkantiko.com/";
 
 export const Connections = () => {
   const {
@@ -133,14 +131,6 @@ export const Connections = () => {
   const available = permitted.filter(
     (device) => !connections.some((c) => c.type === "bluetooth" && c.deviceId === device.id),
   );
-  const goToDemo = () => {
-    if (!DARKMESH_DEMO_HREF) {
-      return;
-    }
-
-    window.location.assign(DARKMESH_DEMO_HREF);
-  };
-
   // On first mount, sync statuses and refresh
   useEffect(() => {
     syncConnectionStatuses();
@@ -202,25 +192,39 @@ export const Connections = () => {
   return (
     <div data-theme="dark" className="min-h-full bg-[#15161b] text-[#f2eff3]">
       <header className="border-b border-[#393b43] bg-[#191c1e]">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-2 px-4 py-4 sm:px-7">
-          <div className="flex items-center gap-3">
+        <div className="mx-auto grid max-w-6xl grid-cols-[1fr_auto_1fr] items-center gap-1 px-3 py-4 sm:gap-2 sm:px-7">
+          <div className="flex items-center gap-1.5 sm:gap-3">
             <img
               src="/darkmesh-dashboard-logo.png"
               alt=""
-              className="size-11 rounded-xl bg-black p-1"
+              className="size-8 rounded-xl bg-black p-1 min-[380px]:size-10 sm:size-11"
             />
-            <span className="text-xl font-semibold tracking-tight">
-              DarkMesh <span className="text-[#a5a4af] max-sm:hidden">Dashboard</span>
+            <span className="text-base font-semibold tracking-tight min-[380px]:text-lg sm:text-xl">
+              DarkMesh <span className="text-[#a5a4af] max-md:hidden">Dashboard</span>
             </span>
           </div>
-          <div className="flex flex-wrap items-center justify-end gap-2">
+          {showWebClientActions && (
+            <a className={homeAction + " px-3 sm:px-5"} href={DARKMESH_IOS_INSTALL_HREF}>
+              <Download aria-hidden="true" className="size-4" /> iOS
+            </a>
+          )}
+          <div className="col-start-3 flex items-center justify-end gap-1 sm:gap-2">
             {hasConnectedDevice && (
-              <Button onClick={() => navigate({ to: "/map" })}>
+              <Button
+                className="max-lg:size-10 max-lg:px-0"
+                onClick={() => navigate({ to: "/map" })}
+              >
                 <ArrowLeft className="size-4" />
-                {t("button.backToApp")}
+                <span className="max-lg:sr-only">{t("button.backToApp")}</span>
               </Button>
             )}
-            <LanguageSwitcher className="max-sm:[&>span]:hidden" />
+            <LanguageSwitcher
+              className={
+                hasConnectedDevice
+                  ? "max-sm:size-10 max-sm:justify-center max-sm:[&>p]:sr-only sm:max-lg:[&>p:first-of-type]:sr-only"
+                  : "max-sm:[&>p:first-of-type]:sr-only max-[380px]:[&>p]:sr-only max-sm:gap-1 max-sm:px-1"
+              }
+            />
           </div>
         </div>
       </header>
@@ -455,20 +459,10 @@ export const Connections = () => {
           )}
         </section>
         <footer className="grid grid-cols-2 gap-2 border-t border-[#393b43] py-5 sm:grid-cols-3 lg:flex lg:flex-wrap">
-          {showWebClientActions && (
-            <>
-              <a className={homeAction} href={DARKMESH_IOS_INSTALL_HREF}>
-                <Smartphone className="size-4" /> DarkMesh iOS
-              </a>
-              <button type="button" className={homeAction} onClick={goToDemo}>
-                <Play className="size-4" /> Demo
-              </button>
-            </>
-          )}
           {DARKMESH_RETURN_LINKS.map((link) => (
             <a
               key={link.href}
-              className={homeAction}
+              className={homeAction + " px-2 last:col-span-full lg:grow"}
               href={link.href}
               target="_blank"
               rel="noopener noreferrer"

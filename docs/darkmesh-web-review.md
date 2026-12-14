@@ -4,11 +4,11 @@ Base [main al commit 626b58a](https://github.com/arkanet/DMDash/commit/626b58a9f
 
 ## Home
 
-Ogni destinazione ha un pulsante rosso dedicato nello stile di **Aggiungi connessione**. I nove pulsanti vanno a capo su mobile. Il flasher si apre nella sezione Strumenti.
+Il pulsante **iOS** con icona di download è centrato nell’intestazione, tra il marchio DarkMesh e il selettore della lingua. Apre la pagina di installazione. Il collegamento Demo è stato rimosso. I sette pulsanti in fondo alla home terminano con **BLOG** e **MAPS**. Su mobile MAPS occupa da solo tutta l’ultima riga.
 
 | Prima versione della PR | Versione attuale |
 | --- | --- |
-| ![Home desktop con link testuali](darkmesh-web/web1280.png) | ![Home con nove pulsanti](darkmesh-web/buttons1280.png) |
+| ![Home desktop con link testuali](darkmesh-web/web1280.png) | ![Home con iOS centrato e sette collegamenti](darkmesh-web/buttons1280.png) |
 | ![Link su mobile](darkmesh-web/web390.png) | ![Pulsanti su mobile](darkmesh-web/buttons390.png) |
 
 <details>
@@ -92,7 +92,7 @@ Riferimenti tecnici [DarkMesh Firmware 2.7.26-darkmesh](https://github.com/emp3r
 | Prova | Esito |
 | --- | --- |
 | Workspace | 522 test superati in 73 file. Lint, formato, TypeScript e build PWA superati |
-| Chromium | Home, nove pulsanti, filtri, trascinamento BIN e ZIP, preparazione firmware, rilevamento seriale XIAO, comando DFU e copia RAK4631 con periferiche simulate |
+| Chromium | Home verificata a 320, 360, 375, 390, 430, 640, 768, 1024 e 1280 px. Verificati collegamento iOS, larghezza MAPS, filtri, trascinamento BIN e ZIP, preparazione firmware, rilevamento seriale XIAO, comando DFU e copia RAK4631 con periferiche simulate |
 | Preview Vercel | Risposte HTTP 200 ZIP per Heltec V4, RAK4631 e XIAO nRF52840 Kit, release DarkMesh v2.7.26.2871161 |
 | Controllo separato delle immagini hardware | `node scripts/check-device-images.mjs --strict` rimane rosso. Con le medesime sorgenti, mancano 88 associazioni contro 89 su main. Restano 15 differenze fra enum locali e firmware. Le 62 associazioni esistenti puntano a file presenti |
 | Prove fisiche | Da completare su BLE e USB, inclusi ripristino Discovery, DFU, copia UF2, riavvio, controllo versione, aggiornamento ESP32 e regressione delle funzioni DarkMesh. Build iOS nativa non eseguita |
