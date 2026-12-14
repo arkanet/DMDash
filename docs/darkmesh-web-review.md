@@ -29,6 +29,22 @@ Il pulsante **iOS** con icona di download è centrato nell’intestazione, tra i
 | Strumenti | Aprire Web Flasher e Guida. In fondo alla home [QRMesh](https://allqrmesh.vercel.app/) e [MeshNode](https://meshnode.vercel.app/) si aprono in una nuova scheda. |
 | Tema | Controllare contrasto di messaggi, stati e comandi in tema chiaro e scuro. Il riferimento è [DarkMesh Android](https://github.com/emp3r0r7/DarkMesh/tree/4b6a88e). Il browser gestisce la priorità del collegamento Bluetooth. |
 
+## Connessioni e canali
+
+La vista **Elenco** riprende la selezione delle radio di DarkMesh Android. Toccare una riga per collegarsi e **Nessuno (disattiva)** per scollegare la radio attiva mantenendo il profilo. Il pulsante turchese **+** apre la scelta fra Rete, Bluetooth e USB. Su mobile il modulo si apre dal basso, su desktop al centro. Digitando un IP o un nome host sotto l’elenco, la freccia apre il modulo di rete precompilato. Il collegamento parte al salvataggio.
+
+| Prima a 390 px | Dopo a 390 px |
+| --- | --- |
+| ![Elenco precedente](darkmesh-web/old.png) | ![Radio attiva e pulsante di disconnessione](darkmesh-web/active.png) |
+| ![Finestra precedente](darkmesh-web/oldadd.png) | ![Nuovo pannello di connessione](darkmesh-web/add390.png) |
+| ![QR allineato a sinistra](darkmesh-web/oldqr.png) | ![QR centrato nella schermata Canali](darkmesh-web/qrmobile.png) |
+
+| Aggiunta della radio su desktop | Esportazione canali su desktop |
+| --- | --- |
+| ![Pannello di connessione](darkmesh-web/dialogdesktop.png) | ![Canali e codice QR](darkmesh-web/qrdesktop.png) |
+
+Il QR ha un margine bianco uniforme di 12 px. Il codice si riduce quando lo spazio è insufficiente. **Sostituisci** e **Aggiungi** mantengono le rispettive modalità di importazione. I QR nelle immagini usano un canale di esempio.
+
 ## Nodi e Local Mesh Discovery
 
 | Nodi · attività RX negli ultimi 60 secondi | Dashboard · risultati della sessione |
@@ -114,6 +130,8 @@ Riferimenti tecnici [DarkMesh Firmware 2.7.26-darkmesh](https://github.com/emp3r
 | PWA in Chromium | Nella build di produzione locale un solo manifest e service worker attivo. Nelle build di preview Vercel la PWA è disattivata per evitare i reindirizzamenti alla pagina di autenticazione |
 | Preview Vercel | Risposte HTTP 200 ZIP per Heltec V4, RAK4631 e XIAO nRF52840 Kit, release DarkMesh v2.7.26.2871161 |
 | Controllo separato delle immagini hardware | `node scripts/check-device-images.mjs --strict` rimane rosso. Con le medesime sorgenti, mancano 88 associazioni contro 89 su main. Restano 15 differenze fra enum locali e firmware. Le 62 associazioni esistenti puntano a file presenti |
-| Prove fisiche | Da completare su BLE e USB, inclusi ripristino Discovery, DFU, copia UF2, riavvio, controllo versione, aggiornamento ESP32 e regressione delle funzioni DarkMesh. Build iOS nativa non eseguita |
+| Connessioni e canali | Con profili simulati, verificati ricerca, filtro USB, cambio vista, disconnessione senza rimozione e indirizzo precompilato. QR centrati e decodificati in Chromium a 320, 360, 390, 430 e 1280 px. URL confrontati con quelli mostrati nell’interfaccia |
+| Heltec V4 fisica | Il 14 dicembre 2026 l’utente ha confermato il comportamento previsto per tutte le combinazioni delle opzioni di flash e il riavvio autonomo della scheda |
+| Prove fisiche rimanenti | Connessioni BLE e USB con il nuovo menu, ripristino Discovery, DFU e copia UF2 su hardware compatibile, controllo versione e regressione delle funzioni DarkMesh. Build iOS nativa non eseguita |
 
 Per il controllo immagini sono stati usati i riferimenti previsti dallo script, DarkMesh 1838541 e 2a1f319 e Meshtastic ca22ccb. Il workflow GitHub di validazione esclude le bozze. Lasciare la PR in bozza fino alla revisione.

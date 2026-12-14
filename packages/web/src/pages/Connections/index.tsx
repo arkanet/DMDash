@@ -33,6 +33,11 @@ import { useNavigate } from "@tanstack/react-router";
 import {
   Download,
   ArrowLeft,
+  ArrowRight,
+  Circle,
+  CircleDot,
+  Plus,
+  MoreVertical,
   Cpu,
   LayoutGrid,
   List,
@@ -40,7 +45,6 @@ import {
   BookOpen,
   ExternalLink,
   LinkIcon,
-  MoreHorizontal,
   RotateCw,
   RouterIcon,
   Star,
@@ -89,7 +93,8 @@ export const Connections = () => {
   const [query, setQuery] = useState("");
   const [transport, setTransport] = useState("all");
   const [flash, setFlash] = useState(false);
-  const [addOpen, setAddOpen] = useState(false);
+  const [addHost, setAddHost] = useState<string>();
+  const [host, setHost] = useState("");
   const [pendingNavigationConnectionId, setPendingNavigationConnectionId] = useState<
     Connection["id"] | null
   >(null);
@@ -181,13 +186,25 @@ export const Connections = () => {
     });
   }, [connections, query, transport]);
 
-  const hasConnectedDevice = useMemo(
-    () =>
-      connections.some(
-        (connection) => connection.status === "connected" || connection.status === "configured",
-      ),
-    [connections],
+  const activeId = useDeviceStore((state) => state.activeConnectionId);
+  const connected = connections.filter(
+    (c) => c.status === "connected" || c.status === "configured",
   );
+  const active = connected.find((c) => c.id === activeId) ?? connected[0];
+  const pending = connections.find((c) =>
+    ["connecting", "configuring", "reconnecting", "disconnecting"].includes(c.status),
+  );
+  async function disconnectRadio(c: Connection) {
+    await disconnect(c.id);
+    toast({
+      title: t("toasts.disconnected"),
+      description: t("toasts.nowDisconnected", {
+        name: c.name,
+        interpolation: { escapeValue: false },
+      }),
+    });
+  }
+  const hasConnectedDevice = !!active;
 
   return (
     <div data-theme="dark" className="min-h-full bg-[#15161b] text-[#f2eff3]">
@@ -230,19 +247,22 @@ export const Connections = () => {
       </header>
       <div className="mx-auto max-w-6xl space-y-5 px-4 py-6 sm:px-7 sm:py-9">
         <div className="flex flex-wrap items-center justify-between gap-4">
-          <h1 className="flex items-center gap-3 text-2xl font-semibold sm:text-3xl">
+          <h1 className="flex items-center gap-3 text-[21px] font-semibold sm:text-3xl">
             {t("page.title")}
             <span className="rounded-full bg-[#303239] px-3 py-1 text-sm text-[#e7e4e9]">
               {connections.length}
             </span>
           </h1>
-          <Button
-            onClick={() => setAddOpen(true)}
-            className="gap-2 rounded-xl bg-[#b22222] px-5 text-white hover:bg-[#a42020] dark:bg-[#b22222] dark:text-white dark:hover:bg-[#a42020]"
+          <button
+            type="button"
+            aria-label={t("button.addConnection")}
+            title={t("button.addConnection")}
+            onClick={() => setAddHost("")}
+            className="inline-flex h-[46px] min-w-[46px] items-center justify-center gap-2 rounded-full sm:rounded-2xl bg-[#00d4c7] px-3 font-semibold text-[#002925] hover:bg-[#60e4d8] focus-visible:ring-2 focus-visible:ring-white sm:px-5"
           >
-            <RouterIcon className="size-4" />
-            {t("button.addConnection")}
-          </Button>
+            <Plus className="size-[24px]" />
+            <span className="max-sm:hidden">{t("button.addConnection")}</span>
+          </button>
         </div>
         {available.length > 0 && (
           <details className="rounded-xl border border-[#393b43] bg-[#212329] p-4 text-sm">
@@ -276,11 +296,11 @@ export const Connections = () => {
         )}
         {connections.length > 0 && (
           <div className="flex flex-wrap gap-2">
-            <label className="flex min-w-48 flex-1 items-center gap-2 rounded-xl border border-[#393b43] bg-[#212329] px-3">
+            <label className="flex min-w-48 max-sm:basis-full flex-1 items-center gap-2 rounded-xl border border-[#393b43] bg-[#212329] px-3">
               <Search className="size-4 text-zinc-400" />
               <input
                 type="search"
-                className="h-10 w-full min-w-0 bg-transparent text-sm"
+                className="h-[40px] w-full min-w-0 bg-transparent text-[14px]"
                 aria-label={t("search")}
                 placeholder={t("shortSearch")}
                 value={query}
@@ -289,7 +309,7 @@ export const Connections = () => {
             </label>
             <select
               aria-label={t("transports")}
-              className="rounded-xl border border-[#393b43] bg-[#212329] px-3 text-sm"
+              className="min-w-0 rounded-xl border border-[#393b43] bg-[#212329] px-3 text-[14px] max-sm:flex-1"
               value={transport}
               onChange={(e) => setTransport(e.target.value)}
             >
@@ -306,7 +326,7 @@ export const Connections = () => {
                   type="button"
                   aria-pressed={list === (i === 0)}
                   aria-label={t(i === 0 ? "list" : "cards")}
-                  className="rounded-lg px-3 py-2 text-zinc-400 hover:text-white aria-pressed:bg-[#393b43] aria-pressed:text-white"
+                  className="rounded-lg min-w-[40px] min-h-[34px] grid place-items-center text-zinc-400 hover:text-white aria-pressed:bg-[#b22222] aria-pressed:text-white"
                   onClick={() => setList(i === 0)}
                 >
                   <Icon className="size-4" />
@@ -315,7 +335,43 @@ export const Connections = () => {
             </div>
           </div>
         )}
-        {sorted.length === 0 ? (
+        {list && (
+          <div>
+            <div
+              className="mb-1 flex min-h-6 items-center gap-2 text-[14px] text-[#c2c2cb]"
+              role="status"
+            >
+              <span
+                className={
+                  "size-2 shrink-0 rounded-full " +
+                  (pending ? "bg-amber-400" : active ? "bg-[#00d4c7]" : "bg-[#86868f]")
+                }
+              />
+              <span className="truncate">
+                {pending
+                  ? t(`states.${pending.status}`) + " · " + pending.name
+                  : active
+                    ? t("connectedRadio") + " · " + active.name
+                    : t("notConnected")}
+              </span>
+            </div>
+            <button
+              type="button"
+              aria-pressed={!active && !pending}
+              disabled={!active || !!pending}
+              className="flex min-h-[44px] text-[16px] w-full items-center gap-3 rounded-xl px-2 text-left enabled:hover:bg-[#212329]"
+              onClick={() => active && disconnectRadio(active)}
+            >
+              <Selection checked={!active && !pending} />
+              {t("none")}
+            </button>
+          </div>
+        )}
+        {sorted.length === 0 && list ? (
+          <p className="px-2 text-sm text-[#c2c2cb]">
+            {t(connections.length ? "noResults" : "page.description")}
+          </p>
+        ) : sorted.length === 0 ? (
           <section className="rounded-2xl border border-dashed border-[#494c56] bg-[#212329] px-6 py-10 text-center">
             <RouterIcon className="mx-auto mb-4 size-9 text-[#85d1cf]" />
             <h2 className="text-lg font-semibold">
@@ -324,9 +380,7 @@ export const Connections = () => {
             <p className="mt-2 text-sm text-[#c2c2cb]">{t("page.description")}</p>
           </section>
         ) : (
-          <div
-            className={list ? "space-y-2" : "grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3"}
-          >
+          <div className={list ? "-mt-5" : "grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3"}>
             {sorted.map((c) => (
               <ConnectionCard
                 key={c.id}
@@ -357,16 +411,7 @@ export const Connections = () => {
                       : t("toasts.checkConnection"),
                   });
                 }}
-                onDisconnect={async () => {
-                  await disconnect(c.id);
-                  toast({
-                    title: t("toasts.disconnected"),
-                    description: t("toasts.nowDisconnected", {
-                      name: c.name,
-                      interpolation: { escapeValue: false },
-                    }),
-                  });
-                }}
+                onDisconnect={() => disconnectRadio(c)}
                 onSetDefault={() => {
                   setDefaultConnection(c.id);
                   toast({
@@ -421,6 +466,37 @@ export const Connections = () => {
           </div>
         )}
 
+        {list && (
+          <form
+            className="flex max-w-md items-center gap-3 px-2"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (host.trim()) setAddHost(host.trim());
+            }}
+          >
+            <RouterIcon aria-hidden="true" className="size-5 shrink-0 text-[#b8b8c2]" />
+            <input
+              type="text"
+              inputMode="url"
+              aria-label={t("ipAddress")}
+              placeholder={t("ipAddress")}
+              value={host}
+              onChange={(event) => setHost(event.target.value)}
+              autoCapitalize="none"
+              spellCheck={false}
+              className="h-[44px] min-w-0 flex-1 border-b border-[#8b8b94] bg-transparent outline-none placeholder:text-[#b8b8c2] focus:border-[#85d1cf]"
+            />
+            <button
+              type="submit"
+              className="grid size-[44px] place-items-center rounded-full text-[#85d1cf] hover:bg-[#212329] disabled:text-[#71717b]"
+              disabled={!host.trim()}
+              aria-label={t("useAddress")}
+              title={t("useAddress")}
+            >
+              <ArrowRight className="size-5" />
+            </button>
+          </form>
+        )}
         <section className="space-y-3 pt-3">
           <h2 className="text-sm font-semibold uppercase tracking-widest text-[#a5a4af]">
             {t("tools")}
@@ -472,15 +548,18 @@ export const Connections = () => {
             </a>
           ))}
         </footer>
-        {addOpen ? (
+        {addHost !== undefined ? (
           <Suspense fallback={null}>
             <AddConnectionDialog
-              open={addOpen}
-              onOpenChange={setAddOpen}
+              open
+              initialHost={addHost}
+              onOpenChange={(open) => {
+                if (!open) setAddHost(undefined);
+              }}
               isHTTPS={isURLHTTPS}
               onSave={async (partial, btDevice) => {
                 const created = await addConnectionAndConnect(partial, btDevice);
-                setAddOpen(false);
+                setAddHost(undefined);
                 if (!created) {
                   toast({
                     title: t("toasts.failed"),
@@ -488,6 +567,7 @@ export const Connections = () => {
                   });
                   return;
                 }
+                if (addHost) setHost("");
                 setPendingNavigationConnectionId(created.id);
                 toast({
                   title: t("toasts.added"),
@@ -504,6 +584,16 @@ export const Connections = () => {
     </div>
   );
 };
+
+function Selection({ checked }: { checked: boolean }) {
+  const Mark = checked ? CircleDot : Circle;
+  return (
+    <Mark
+      aria-hidden="true"
+      className={"size-[21px] shrink-0 " + (checked ? "text-[#ed5246]" : "text-[#b8b8c2]")}
+    />
+  );
+}
 
 function TypeBadge({ type }: { type: Connection["type"] }) {
   const Icon = connectionTypeIcon(type);
@@ -552,11 +642,102 @@ function ConnectionCard({
   const isRetrying = connection.status === "reconnecting";
   const showRetryAction = isError || isRetrying;
 
+  const menu = (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button variant="ghost" size="icon" className="size-[40px] rounded-full">
+          <MoreVertical className="size-4" />
+          <span className="sr-only">{t("moreActions")}</span>
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" sideOffset={8}>
+        {connection.type === "http" && connection.isDefault && (
+          <DropdownMenuItem className="gap-2" onClick={() => onSetDefault()}>
+            <StarOff className="size-4" />
+            {t("button.unsetDefault")}
+          </DropdownMenuItem>
+        )}
+        {connection.type === "http" && !connection.isDefault && (
+          <DropdownMenuItem className="gap-2" onClick={() => onSetDefault()}>
+            <Star className="size-4" />
+            {t("button.setDefault")}
+          </DropdownMenuItem>
+        )}
+        <AlertDialog>
+          <AlertDialogTrigger asChild>
+            <DropdownMenuItem
+              className="gap-2 text-red-600 focus:text-red-600 dark:text-red-400 dark:focus:text-red-400"
+              onSelect={(e) => e.preventDefault()}
+            >
+              <Trash2 className="size-4" />
+              {t("button.delete")}
+            </DropdownMenuItem>
+          </AlertDialogTrigger>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>{t("deleteConnection")}</AlertDialogTitle>
+              <AlertDialogDescription>
+                {t("areYouSure", { name: connection.name })}
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>{t("button.cancel")}</AlertDialogCancel>
+              <AlertDialogAction className="bg-red-600 hover:bg-red-700" onClick={() => onDelete()}>
+                {t("button.delete")}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+  if (list) {
+    const action = isConnected ? onDisconnect : showRetryAction ? onRetry : onConnect;
+    const label = isConnected
+      ? t("button.disconnect")
+      : showRetryAction
+        ? t("button.retry")
+        : t("button.connect");
+    const detail = formatConnectionSubtext(connection);
+    return (
+      <div className="min-w-0 rounded-xl hover:bg-[#212329] focus-within:bg-[#212329]">
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            className="flex min-h-[44px] text-[16px] min-w-0 flex-1 items-center gap-3 rounded-xl px-2 py-1 text-left focus-visible:ring-2 focus-visible:ring-[#85d1cf]"
+            aria-pressed={isConnected}
+            title={label + " · " + detail}
+            disabled={isBusy || connection.status === "disconnecting"}
+            onClick={() => void action()}
+          >
+            <Selection checked={isConnected} />
+            <span className="min-w-0 flex-1 truncate">{connection.name}</span>
+            {connection.isDefault && (
+              <Star
+                aria-label={t("default")}
+                className="size-4 shrink-0 fill-amber-300 text-amber-300"
+              />
+            )}
+            <span className="hidden min-w-0 flex-1 truncate text-sm text-[#aaaab5] md:block">
+              {detail}
+            </span>
+            {(isConnected || isBusy || isError || connection.status === "online") && (
+              <ConnectionStatusBadge status={connection.status} />
+            )}
+            <Icon aria-label={connection.type} className="size-4 shrink-0 text-[#aaaab5]" />
+          </button>
+          {menu}
+        </div>
+        {isBusy && <ConnectionProgressBar status={connection.status} />}
+        {connection.error && (
+          <p className="break-words pb-2 pl-10 text-sm text-red-300">{connection.error}</p>
+        )}
+      </div>
+    );
+  }
   return (
-    <Card
-      className={`min-w-0 rounded-2xl dark:border-[#393b43] dark:bg-[#212329] dark:text-[#f2eff3] ${list ? "grid gap-3 p-4 grid-cols-[minmax(0,1fr)_auto] items-center lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_auto]" : "flex flex-col"}`}
-    >
-      <CardHeader className={list ? "min-w-0 p-0 col-span-2 lg:col-span-1" : "pb-3"}>
+    <Card className="flex min-w-0 flex-col rounded-2xl dark:border-[#393b43] dark:bg-[#212329] dark:text-[#f2eff3]">
+      <CardHeader className="pb-3">
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
             <CardTitle className="flex items-center gap-2">
@@ -578,60 +759,11 @@ function ConnectionCard({
           </div>
           <div className="flex flex-col items-end gap-1 sm:flex-row sm:items-center sm:gap-2">
             <ConnectionStatusBadge status={connection.status} />
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button variant="ghost" size="icon" className="h-8 w-8">
-                  <MoreHorizontal className="size-4" />
-                  <span className="sr-only">{t("moreActions")}</span>
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" sideOffset={8}>
-                {connection.type === "http" && connection.isDefault && (
-                  <DropdownMenuItem className="gap-2" onClick={() => onSetDefault()}>
-                    <StarOff className="size-4" />
-                    {t("button.unsetDefault")}
-                  </DropdownMenuItem>
-                )}
-                {connection.type === "http" && !connection.isDefault && (
-                  <DropdownMenuItem className="gap-2" onClick={() => onSetDefault()}>
-                    <Star className="size-4" />
-                    {t("button.setDefault")}
-                  </DropdownMenuItem>
-                )}
-                <AlertDialog>
-                  <AlertDialogTrigger asChild>
-                    <DropdownMenuItem
-                      className="gap-2 text-red-600 focus:text-red-600 dark:text-red-400 dark:focus:text-red-400"
-                      onSelect={(e) => e.preventDefault()}
-                    >
-                      <Trash2 className="size-4" />
-                      {t("button.delete")}
-                    </DropdownMenuItem>
-                  </AlertDialogTrigger>
-                  <AlertDialogContent>
-                    <AlertDialogHeader>
-                      <AlertDialogTitle>{t("deleteConnection")}</AlertDialogTitle>
-                      <AlertDialogDescription>
-                        {t("areYouSure", { name: connection.name })}
-                      </AlertDialogDescription>
-                    </AlertDialogHeader>
-                    <AlertDialogFooter>
-                      <AlertDialogCancel>{t("button.cancel")}</AlertDialogCancel>
-                      <AlertDialogAction
-                        className="bg-red-600 hover:bg-red-700"
-                        onClick={() => onDelete()}
-                      >
-                        {t("button.delete")}
-                      </AlertDialogAction>
-                    </AlertDialogFooter>
-                  </AlertDialogContent>
-                </AlertDialog>
-              </DropdownMenuContent>
-            </DropdownMenu>
+            {menu}
           </div>
         </div>
       </CardHeader>
-      <CardContent className={list ? "min-w-0 break-words p-0" : "pt-0"}>
+      <CardContent className="pt-0">
         {isBusy ? <ConnectionProgressBar status={connection.status} /> : null}
         {connection.error ? (
           <p className={isBusy ? "mt-3 text-sm text-red-400" : "text-sm text-red-400"}>
@@ -648,7 +780,7 @@ function ConnectionCard({
           </p>
         )}
       </CardContent>
-      <CardFooter className={list ? "justify-end p-0" : "mt-auto gap-2"}>
+      <CardFooter className="mt-auto gap-2">
         {isConnected ? (
           <Button
             variant="subtle"

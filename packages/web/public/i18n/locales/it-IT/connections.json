@@ -1,4 +1,9 @@
 {
+  "none": "Nessuno (disattiva)",
+  "connectedRadio": "Connesso alla radio",
+  "notConnected": "Non connesso",
+  "ipAddress": "Indirizzo IP o nome host",
+  "useAddress": "Aggiungi indirizzo di rete",
   "page": {
     "title": "Connessioni",
     "description": "Aggiungi una radio Bluetooth, USB o di rete. Le connessioni restano salvate su questo dispositivo."

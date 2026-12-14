@@ -1,4 +1,9 @@
 {
+  "none": "None (disable)",
+  "connectedRadio": "Connected to radio",
+  "notConnected": "Not connected",
+  "ipAddress": "IP address or hostname",
+  "useAddress": "Add network address",
   "page": {
     "title": "Connections",
     "description": "Add a Bluetooth, USB or network radio. Connections are saved on this device."

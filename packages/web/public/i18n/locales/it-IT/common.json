@@ -1,8 +1,8 @@
 {
   "button": {
     "apply": "Applica",
-    "addConnection": "Add Connection",
-    "saveConnection": "Save connection",
+    "addConnection": "Aggiungi connessione",
+    "saveConnection": "Salva connessione",
     "backupKey": "Backup della chiave",
     "cancel": "Annulla",
     "connect": "Connetti",

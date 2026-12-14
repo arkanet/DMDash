@@ -30,6 +30,14 @@
     "regenerate": "Regenerate"
   },
   "addConnection": {
+    "network": "Network",
+    "name": "Name",
+    "discover": "Discover",
+    "noDevices": "No devices found. You can enter an address manually.",
+    "tcpName": "TCP node",
+    "tcpPort": "TCP port",
+    "tcpHost": "IP address or hostname",
+    "tcpHint": "TCP requires the local DMDash bridge. The default port is 4403.",
     "title": "Add connection",
     "description": "Choose a connection type and fill in the details",
     "validation": {

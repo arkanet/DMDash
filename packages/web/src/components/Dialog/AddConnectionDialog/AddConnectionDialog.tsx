@@ -43,7 +43,14 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useReducer, useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
-import { DialogWrapper } from "../DialogWrapper.tsx";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogClose,
+  DialogTitle,
+  DialogDescription,
+} from "@components/UI/Dialog.tsx";
 import { urlOrIpv4Schema } from "./validation.ts";
 
 type TabKey = "network" | "bluetooth" | "serial";
@@ -139,9 +146,9 @@ const FeatureErrorMessage = ({ missingFeatures, tabId }: FeatureErrorProps) => {
         : undefined;
 
   return (
-    <div className="flex flex-col items-start gap-2 bg-red-500 p-4 rounded-md text-sm mt-4">
+    <div className="flex items-start gap-2 rounded-xl border border-red-300/25 bg-red-950/45 p-3 text-sm">
       <div className="flex items-center gap-2 w-full">
-        <AlertCircle size={40} className="mr-2 shrink-0 text-white" />
+        <AlertCircle size={20} className="shrink-0 text-red-300" />
         <div className="flex flex-col gap-3">
           <div className="text-sm text-white">
             {needsFeature && (
@@ -244,10 +251,15 @@ function PickerRow({
   helper?: string;
 }) {
   return (
-    <div className="grid gap-2">
+    <div className="grid min-w-0 gap-2">
       <Label>{label}</Label>
-      <div className="flex items-center gap-2">
-        <Button variant="subtle" className="gap-2" onClick={onPick} disabled={disabled}>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          variant="subtle"
+          className="gap-2 rounded-xl dark:bg-[#34363d]"
+          onClick={onPick}
+          disabled={disabled}
+        >
           <MousePointerClick className="h-4 w-4" />
           {buttonText}
         </Button>
@@ -278,7 +290,7 @@ function getBluetoothDisplayName(device?: { id: string; name?: string }): string
 const TAB_META: Array<{ key: TabKey; label: string; Icon: LucideIcon }> = [
   { key: "network", label: "Network", Icon: Network },
   { key: "bluetooth", label: "Bluetooth", Icon: Bluetooth },
-  { key: "serial", label: "Serial", Icon: Cable },
+  { key: "serial", label: "USB", Icon: Cable },
 ];
 
 export default function AddConnectionDialog({
@@ -286,15 +298,17 @@ export default function AddConnectionDialog({
   onOpenChange = () => {},
   onSave = async () => {},
   isHTTPS = false,
+  initialHost = "",
 }: {
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   onSave?: (conn: NewConnection, device?: BluetoothDevice) => Promise<void>;
   isHTTPS?: boolean;
+  initialHost?: string;
 }) {
   const { toast } = useToast();
   const [state, dispatch] = useReducer(dialogReducer, initialState, () =>
-    dialogStateInitializer(isHTTPS ? { protocol: "https" } : {}),
+    dialogStateInitializer({ protocol: isHTTPS ? "https" : "http", url: initialHost }),
   );
   const { unsupported } = useBrowserFeatureDetection();
   const { t } = useTranslation();
@@ -598,14 +612,15 @@ export default function AddConnectionDialog({
         placeholder:
           state.networkMode === "http"
             ? t("addConnection.httpConnection.namePlaceholder")
-            : "Network TCP node",
+            : t("addConnection.tcpName"),
         children: () => (
           <div className="flex flex-col gap-4">
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="grid grid-cols-[1fr_1fr_auto] items-center gap-1.5">
               <Button
                 type="button"
-                variant={state.networkMode === "http" ? "default" : "subtle"}
-                className="gap-2"
+                variant="ghost"
+                aria-pressed={state.networkMode === "http"}
+                className="gap-1 rounded-xl border border-[#45474e] px-2 text-[#d3d3db] aria-pressed:border-[#85d1cf] aria-pressed:bg-[#354747] aria-pressed:text-[#a3f0e9] dark:hover:bg-[#383c42]"
                 onClick={() => dispatch({ type: "SET_NETWORK_MODE", payload: "http" })}
               >
                 <Globe className="h-4 w-4" />
@@ -613,8 +628,9 @@ export default function AddConnectionDialog({
               </Button>
               <Button
                 type="button"
-                variant={state.networkMode === "tcp" ? "default" : "subtle"}
-                className="gap-2"
+                variant="ghost"
+                aria-pressed={state.networkMode === "tcp"}
+                className="gap-1 rounded-xl border border-[#45474e] px-2 text-[#d3d3db] aria-pressed:border-[#85d1cf] aria-pressed:bg-[#354747] aria-pressed:text-[#a3f0e9] dark:hover:bg-[#383c42]"
                 onClick={() => dispatch({ type: "SET_NETWORK_MODE", payload: "tcp" })}
               >
                 <Network className="h-4 w-4" />
@@ -623,7 +639,7 @@ export default function AddConnectionDialog({
               <Button
                 type="button"
                 variant="subtle"
-                className="gap-2"
+                className="gap-1.5 rounded-xl px-2 text-[#85d1cf] dark:bg-[#34363d] dark:text-[#85d1cf] dark:hover:bg-[#41434b] sm:px-4"
                 onClick={handleDiscoverNetwork}
                 disabled={discoveryStatus === "scanning"}
               >
@@ -632,7 +648,7 @@ export default function AddConnectionDialog({
                 ) : (
                   <Radar className="h-4 w-4" />
                 )}
-                Discover
+                {t("addConnection.discover")}
               </Button>
             </div>
 
@@ -669,7 +685,7 @@ export default function AddConnectionDialog({
               </div>
             ) : discoveryStatus === "failure" ? (
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                No network devices discovered. You can still enter an address manually.
+                {t("addConnection.noDevices")}
               </p>
             ) : null}
 
@@ -681,6 +697,7 @@ export default function AddConnectionDialog({
                   id={"url"}
                   inputMode="url"
                   placeholder={t("addConnection.httpConnection.inputPlaceholder")}
+                  containerClassName="min-w-0 [&>span]:rounded-l-lg [&>span]:border-0 [&>span]:bg-[#34363d] [&>span]:text-[#85d1cf] dark:[&>span]:bg-[#34363d] dark:[&>span]:text-[#85d1cf]"
                   prefix={`${state.protocol}://`}
                   value={state.url}
                   onChange={(e) => {
@@ -692,6 +709,8 @@ export default function AddConnectionDialog({
                 />
                 <div className="flex items-center gap-2 mt-1">
                   <Switch
+                    id="connection-https"
+                    className="[&>span]:size-[20px] [&>span[data-state=checked]]:translate-x-[20px] dark:data-[state=checked]:bg-[#00aa9c] dark:data-[state=unchecked]:bg-[#53555d]"
                     value={state.protocol}
                     disabled={!!isURLHTTPS}
                     checked={state.protocol === "https"}
@@ -703,17 +722,19 @@ export default function AddConnectionDialog({
                       dispatch({ type: "SET_TEST_STATUS", payload: "idle" });
                     }}
                   ></Switch>
-                  <Label>{t("addConnection.httpConnection.useHttps")}</Label>
+                  <Label htmlFor="connection-https">
+                    {t("addConnection.httpConnection.useHttps")}
+                  </Label>
                 </div>
               </>
             ) : (
               <>
-                <Label htmlFor="tcp-host">Meshtastic TCP endpoint</Label>
+                <Label htmlFor="tcp-host">{t("addConnection.tcpHost")}</Label>
                 <div className="grid grid-cols-[minmax(0,1fr)_7rem] gap-2">
                   <Input
                     id={"tcp-host"}
                     inputMode="url"
-                    placeholder="192.168.1.42 or meshtastic.local"
+                    placeholder="meshtastic.local"
                     value={state.url}
                     onChange={(e) => {
                       dispatch({
@@ -723,7 +744,7 @@ export default function AddConnectionDialog({
                     }}
                   />
                   <Input
-                    aria-label="TCP port"
+                    aria-label={t("addConnection.tcpPort")}
                     inputMode="numeric"
                     value={state.tcpPort}
                     onChange={(e) => {
@@ -737,10 +758,10 @@ export default function AddConnectionDialog({
               </>
             )}
 
-            <div className="flex items-center gap-2 mt-4">
+            <div className="flex flex-wrap items-center gap-2">
               <Button
                 variant="subtle"
-                className="gap-2"
+                className="gap-2 rounded-xl dark:bg-[#34363d] dark:hover:bg-[#45474e]"
                 onClick={state.networkMode === "http" ? handleTestHttp : handleTestTcp}
                 disabled={
                   state.networkMode === "http"
@@ -752,9 +773,7 @@ export default function AddConnectionDialog({
                 {state.testStatus === "testing" ? (
                   <>
                     <Loader2 className="h-4 w-4 animate-spin" />
-                    {state.networkMode === "http"
-                      ? t("addConnection.httpConnection.connectionTest.button.loading")
-                      : "Testing"}
+                    {t("addConnection.httpConnection.connectionTest.button.loading")}
                   </>
                 ) : (
                   <>
@@ -768,24 +787,20 @@ export default function AddConnectionDialog({
               {state.testStatus === "success" && (
                 <div className="flex items-center gap-1 text-sm text-green-600 dark:text-green-400">
                   <CheckCircle2 className="h-4 w-4" />
-                  {state.networkMode === "http"
-                    ? t("addConnection.httpConnection.connectionTest.reachable")
-                    : "Reachable"}
+                  {t("addConnection.httpConnection.connectionTest.reachable")}
                 </div>
               )}
               {state.testStatus === "failure" && (
                 <div className="flex items-center gap-1 text-sm text-red-600 dark:text-red-400">
                   <XCircle className="h-4 w-4" />
-                  {state.networkMode === "http"
-                    ? t("addConnection.httpConnection.connectionTest.notReachable")
-                    : "Not reachable"}
+                  {t("addConnection.httpConnection.connectionTest.notReachable")}
                 </div>
               )}
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400">
               {state.networkMode === "http"
                 ? t("addConnection.httpConnection.connectionTest.description")
-                : "Uses the Meshtastic TCP stream on port 4403 through the local DMDash bridge."}
+                : t("addConnection.tcpHint")}
             </p>
           </div>
         ),
@@ -809,7 +824,7 @@ export default function AddConnectionDialog({
               },
       },
       bluetooth: {
-        placeholder: "My Bluetooth Node",
+        placeholder: t("addConnection.bluetoothConnection.namePlaceholder"),
         children: () => (
           <>
             <SupportBadge
@@ -1028,54 +1043,71 @@ export default function AddConnectionDialog({
     };
 
   return (
-    <DialogWrapper
-      variant="default"
-      type="custom"
-      title={t("addConnection.title")}
-      description={t("addConnection.description")}
-      cancelText={t("button.cancel")}
-      open={open}
-      onOpenChange={onOpenChange}
-    >
-      <Tabs
-        value={state.tab}
-        onValueChange={(v) => dispatch({ type: "SET_TAB", payload: v as TabKey })}
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent
+        data-theme="dark"
+        className="max-h-[94dvh] max-[950px]:[&_label]:text-[14px] max-[950px]:[&_p]:text-[13px] max-[950px]:[&_button:not([role=switch])]:min-h-[40px] max-[950px]:[&_button]:text-[13px] grid-cols-[minmax(0,1fr)] overflow-x-hidden rounded-3xl border border-[#393b43] bg-[#191c1e] p-5 text-[#f2eff3] max-sm:bottom-0 max-sm:rounded-b-none max-sm:pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:rounded-3xl sm:p-6 dark:bg-[#191c1e] dark:text-[#f2eff3]"
       >
-        <TabsList className="grid grid-cols-3">
-          {TAB_META.map(({ key, label, Icon }) => (
-            <TabsTrigger key={key} value={key} className="gap-2">
-              <Icon className="h-4 w-4" />
-              {label}
-            </TabsTrigger>
-          ))}
-        </TabsList>
-
-        {TAB_META.map(({ key }) => (
-          <TabsContent key={key} value={key}>
-            {state.tab === key ? (
-              <div className="flex flex-col gap-4">
-                <div className="flex flex-col gap-4">
-                  <Label htmlFor={`name-${state.tab}`}>Name</Label>
-                  <Input
-                    id={`name-${state.tab}`}
-                    value={state.name}
-                    onChange={(evt) => dispatch({ type: "SET_NAME", payload: evt.target.value })}
-                    placeholder={currentPane.placeholder}
-                  />
-                </div>
-                {PANES[key].children()}
-                <div className="flex justify-end">
-                  <div className="inline-flex rounded-md shadow-sm overflow-hidden border">
-                    <Button onClick={submit(onSave)} disabled={!canCreate} className="rounded-none">
-                      {t("button.saveConnection")}
-                    </Button>
+        <DialogClose
+          aria-label={t("button.close")}
+          className="right-3 top-3 grid size-[40px] place-items-center rounded-full hover:bg-[#34363d] [&>svg]:size-5"
+        />
+        <DialogHeader className="space-y-1 pr-9 text-left">
+          <DialogTitle className="text-[19px] font-semibold text-white dark:text-white">
+            {t("addConnection.title")}
+          </DialogTitle>
+          <DialogDescription className="text-sm text-[#babac4] dark:text-[#babac4]">
+            {t("addConnection.description")}
+          </DialogDescription>
+        </DialogHeader>
+        <Tabs
+          className="min-w-0"
+          value={state.tab}
+          onValueChange={(v) => dispatch({ type: "SET_TAB", payload: v as TabKey })}
+        >
+          <TabsList className="mt-0 grid grid-cols-3 gap-1 rounded-2xl border border-[#414349] bg-[#222327] p-1 dark:bg-[#222327]">
+            {TAB_META.map(({ key, label, Icon }) => (
+              <TabsTrigger
+                key={key}
+                value={key}
+                className="min-h-[48px] min-w-0 flex-col gap-1 rounded-xl px-1 text-xs text-[#bcbcc7] data-[state=active]:bg-[#b22222] data-[state=active]:text-white sm:flex-row sm:gap-2 sm:text-sm"
+              >
+                <Icon className="size-5" />
+                {key === "network" ? t("addConnection.network") : label}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+          {TAB_META.map(({ key }) => (
+            <TabsContent
+              key={key}
+              value={key}
+              className="mt-5 min-w-0 border-0 p-0 [&_input]:h-[44px] [&_input]:min-w-0 [&_input]:border-[#505159] [&_input]:bg-[#24252a] [&_input]:text-base [&_input]:text-white [&_input]:placeholder:text-[#a3a4af] [&_input]:focus:ring-[#85d1cf] [&_label]:text-[#d6d6de]"
+            >
+              {state.tab === key && (
+                <div className="flex min-w-0 flex-col gap-4">
+                  <div className="grid gap-2">
+                    <Label htmlFor={`name-${state.tab}`}>{t("addConnection.name")}</Label>
+                    <Input
+                      id={`name-${state.tab}`}
+                      value={state.name}
+                      onChange={(evt) => dispatch({ type: "SET_NAME", payload: evt.target.value })}
+                      placeholder={currentPane.placeholder}
+                    />
                   </div>
+                  {PANES[key].children()}
+                  <Button
+                    onClick={submit(onSave)}
+                    disabled={!canCreate}
+                    className="h-11 w-full rounded-xl bg-[#b22222] text-white disabled:opacity-60 hover:bg-[#a42020] dark:bg-[#b22222] dark:text-white dark:hover:bg-[#a42020]"
+                  >
+                    {t("button.saveConnection")}
+                  </Button>
                 </div>
-              </div>
-            ) : null}
-          </TabsContent>
-        ))}
-      </Tabs>
-    </DialogWrapper>
+              )}
+            </TabsContent>
+          ))}
+        </Tabs>
+      </DialogContent>
+    </Dialog>
   );
 }
