@@ -79,6 +79,9 @@ export function candidates(list: Hardware[], { target, hw }: { target: string; h
     if (exact && hw && exact.hwModel !== hw) throw Error(target + " ≠ hwModel " + hw);
     return [target];
   }
+  // Legacy nRF52840DK and T-Echo Plus both use 33. ID 128 changed
+  // from Tracker T1000-E Pro to MeshTracker X1 across registries.
+  if (hw === 33 || hw === 128) return [];
   return [...new Set(list.filter((h) => hw && h.hwModel === hw).map((h) => h.platformioTarget))];
 }
 export function validateTarget(

@@ -74,4 +74,17 @@ describe("USB discovery", () => {
     expect(candidates(hw, { target: "tracksenger-tft", hw: 120 })).toEqual(["tracksenger-tft"]);
     expect(() => candidates(hw, { target: "tracksenger", hw: 3 })).toThrow();
   });
+  it.each([33, 128])("requires a target before automatically selecting reused ID %i", (hw) => {
+    const list = [
+      {
+        hwModel: hw,
+        platformioTarget: "board",
+        hwModelSlug: "BOARD",
+        architecture: "nrf52840",
+        displayName: "Board",
+      },
+    ];
+    expect(candidates(list, { target: "", hw })).toEqual([]);
+    expect(candidates(list, { target: "board", hw })).toEqual(["board"]);
+  });
 });
