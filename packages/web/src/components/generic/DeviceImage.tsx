@@ -59,6 +59,7 @@ const hardwareModelToFilename: { [key: string]: string } = {
   TRACKER_T1000_E_PRO: "tracker-t1000-e.svg",
   T_WATCH_S3: "t-watch-s3.svg",
   T_WATCH_ULTRA: "t-watch-s3.svg",
+  XIAO_NRF52_KIT: "seeed_xiao_nrf52_kit.svg",
   SEEED_XIAO_S3: "seeed-xiao-s3.svg",
   SENSECAP_INDICATOR: "seeed-sensecap-indicator.svg",
   PROMICRO: "promicro.svg",

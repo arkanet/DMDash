@@ -15,7 +15,7 @@ export async function digest(data: Uint8Array<ArrayBuffer>) {
 export async function inspect(name: string, bytes: Uint8Array<ArrayBuffer>) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
   // Espressif app image: 24 byte header, segment header, esp_app_desc_t.
-  const target = /^firmware-(.+?)-\d+\.\d+\.\d+[^/]*\.bin$/i.exec(name)?.[1];
+  const target = /^firmware-([\w.-]+?)-\d+\.\d+\.\d+[\w.-]*\.bin$/i.exec(name)?.[1];
   if (
     !target ||
     /\.factory\.bin$/i.test(name) ||
@@ -60,38 +60,101 @@ export function updateAddress(table: Uint8Array, length: number) {
   throw Error("OTA_0 / 0x10000");
 }
 
-export type Firmware = Awaited<ReturnType<typeof inspect>>;
+export type Part = { address: number; bytes: Uint8Array<ArrayBuffer>; sha: string; name: string };
+export type Firmware = Awaited<ReturnType<typeof inspect>> & { install?: Part[] };
 
-export async function update(port: SerialPort, image: Firmware, progress: (pct: number) => void) {
+export async function fullInstall(
+  app: Firmware,
+  factory: Part,
+  ota: Part,
+  fs: Part,
+): Promise<Firmware> {
+  if (
+    factory.bytes.length !== 0x10000 + app.bytes.length ||
+    (await digest(factory.bytes.slice(0x10000))) !== app.sha ||
+    factory.address !== 0
+  )
+    throw Error("Factory / app0");
+  const table = factory.bytes.subarray(0x8000, 0x9000);
+  updateAddress(table, app.bytes.length);
+  const data = new DataView(table.buffer, table.byteOffset, table.byteLength);
+  function check(part: Part, type: number, sub: number) {
+    for (let i = 0; i < table.length && data.getUint16(i, true) === 0x50aa; i += 32) {
+      if (
+        table[i + 2] === type &&
+        table[i + 3] === sub &&
+        part.address === data.getUint32(i + 4, true) &&
+        !(part.address % 4096) &&
+        part.bytes.length &&
+        part.bytes.length <= data.getUint32(i + 8, true) &&
+        !data.getUint32(i + 28, true)
+      )
+        return;
+    }
+    throw Error("Partition " + part.name);
+  }
+  check(ota, 0, 17);
+  check(fs, 1, 0x82);
+  if (
+    ota.address < factory.bytes.length ||
+    fs.address < ota.address + ota.bytes.length ||
+    (await inspect(app.name, ota.bytes)).chip !== app.chip
+  )
+    throw Error("OTA / filesystem");
+  return { ...app, install: [factory, ota, fs] };
+}
+
+export async function update(
+  port: SerialPort,
+  image: Firmware,
+  progress: (pct: number) => void,
+  baudrate = 115200,
+) {
   const { Transport, ESPLoader } = await import("esptool-js");
   const transport = new Transport(port, true);
   try {
     const loader = new ESPLoader({
       transport,
       romBaudrate: 115200,
-      baudrate: 115200,
+      baudrate,
       enableTracing: false,
     });
     await loader.main();
     if (loader.chip.CHIP_NAME !== image.chip)
       throw Error(loader.chip.CHIP_NAME + " ≠ " + image.chip);
-    const address = updateAddress(await loader.readFlash(0x8000, 4096), image.bytes.length);
-    let data = "";
-    for (let i = 0; i < image.bytes.length; i += 8192)
-      data += String.fromCharCode(...image.bytes.subarray(i, i + 8192));
+    const parts = image.install ?? [
+      {
+        ...image,
+        address: updateAddress(await loader.readFlash(0x8000, 4096), image.bytes.length),
+      },
+    ];
+    if (image.install) {
+      const size = (await loader.getFlashSize()) * 1024;
+      if (!size || parts.some((p) => p.address + p.bytes.length > size))
+        throw Error("Flash capacity");
+    }
+    const fileArray = parts.map(({ address, bytes }) => {
+      let data = "";
+      for (let i = 0; i < bytes.length; i += 8192)
+        data += String.fromCharCode(...bytes.subarray(i, i + 8192));
+      return { address, data };
+    });
     await loader.writeFlash({
-      fileArray: [{ address, data }],
+      fileArray,
       flashSize: "keep",
       flashFreq: "keep",
       flashMode: "keep",
       compress: true,
-      eraseAll: false,
-      reportProgress: (_, done, total) => progress(Math.floor((done * 80) / total)),
+      eraseAll: !!image.install,
+      reportProgress: (index, done, total) =>
+        progress(Math.floor((80 * (index + done / total)) / parts.length)),
     });
-    const read = await loader.readFlash(address, image.bytes.length, (_, done, total) =>
-      progress(80 + Math.floor((done * 19) / total)),
-    );
-    if ((await digest(new Uint8Array(read))) !== image.sha) throw Error("Readback SHA-256");
+    for (const [i, p] of parts.entries()) {
+      const read = await loader.readFlash(p.address, p.bytes.length, (_, done, total) =>
+        progress(80 + Math.floor((19 * (i + done / total)) / parts.length)),
+      );
+      if ((await digest(new Uint8Array(read))) !== p.sha) throw Error("Readback SHA-256 " + p.name);
+    }
     await transport.setRTS(true);
     await new Promise((resolve) => setTimeout(resolve, 100));
     await transport.setRTS(false);

@@ -1,3 +1,4 @@
+import { inspectUf2 } from "./uf2";
 import { unzipSync } from "fflate";
 import { digest, inspect } from "./image";
 
@@ -29,18 +30,19 @@ export function catalog(releases: Release[]) {
 }
 export type Asset = ReturnType<typeof catalog>[number];
 
-export async function extract(bytes: Uint8Array<ArrayBuffer>, asset?: Asset) {
+export async function extract(bytes: Uint8Array<ArrayBuffer>, asset?: Asset, target?: string) {
   if (asset && (bytes.length !== asset.size || "sha256:" + (await digest(bytes)) !== asset.digest))
     throw Error("ZIP SHA-256");
-  const expected = asset ? "firmware-" + asset.name.slice(0, -4) + ".bin" : undefined;
+  const expected = asset ? "firmware-" + asset.name.slice(0, -4) : undefined;
   let count = 0;
   const files = unzipSync(bytes, {
     filter: (entry) => {
       const name = entry.name.split("/").pop() ?? "";
       if (
-        !/^firmware-.+\.bin$/i.test(name) ||
+        !/^firmware-.+\.(bin|uf2)$/i.test(name) ||
         /\.factory\.bin$/i.test(name) ||
-        (expected && name !== expected)
+        (expected && name.slice(0, -4) !== expected) ||
+        (target && imageTarget(name) !== target)
       )
         return false;
       if (++count > 1 || entry.originalSize > 16 * 1024 * 1024) throw Error("ZIP / BIN");
@@ -48,6 +50,47 @@ export async function extract(bytes: Uint8Array<ArrayBuffer>, asset?: Asset) {
     },
   });
   const first = Object.entries(files)[0];
-  if (!first) throw Error("ESP32 firmware-*.bin");
-  return inspect(first[0].split("/").pop()!, new Uint8Array(first[1]));
+  if (!first) throw Error("ZIP · firmware-<target>-x.y.z.bin / .uf2");
+  return application(first[0].split("/").pop()!, new Uint8Array(first[1]));
+}
+
+export function imageTarget(name: string) {
+  return /^firmware-([\w.-]+?)-\d+\.\d+\.\d+[\w.-]*\.(bin|uf2)$/i.exec(name)?.[1];
+}
+export function application(name: string, bytes: Uint8Array<ArrayBuffer>) {
+  return /\.uf2$/i.test(name) ? inspectUf2(name, bytes) : inspect(name, bytes);
+}
+export function baseBoard(target: string) {
+  return target.replace(/-(inkhud|tft)$/i, "");
+}
+export type Hardware = {
+  hwModel: number;
+  platformioTarget: string;
+  hwModelSlug: string;
+  architecture: string;
+  displayName: string;
+  softDevice?: string;
+};
+export function candidates(list: Hardware[], { target, hw }: { target: string; hw: number }) {
+  if (target) {
+    const exact =
+      list.find((h) => h.platformioTarget === target) ??
+      list.find((h) => h.platformioTarget === baseBoard(target));
+    if (exact && hw && exact.hwModel !== hw) throw Error(target + " ≠ hwModel " + hw);
+    return [target];
+  }
+  return [...new Set(list.filter((h) => hw && h.hwModel === hw).map((h) => h.platformioTarget))];
+}
+export function validateTarget(
+  file: { target: string; chip: string },
+  board: string,
+  hardware?: Hardware,
+) {
+  if (board && file.target !== board) throw Error(file.target + " ≠ " + board);
+  if (
+    hardware &&
+    hardware.architecture.toLowerCase().replace("-", "") !==
+      file.chip.toLowerCase().replace("-", "")
+  )
+    throw Error(file.chip + " ≠ " + hardware.architecture);
 }
