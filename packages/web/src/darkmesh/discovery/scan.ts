@@ -687,11 +687,15 @@ export function expectedTx(device: Device) {
   }
 }
 
+export const minSeconds = 10;
+export const maxSeconds = 3600;
+export function validSeconds(seconds: number) {
+  return Number.isInteger(seconds) && seconds >= minSeconds && seconds <= maxSeconds;
+}
+
 function validPlan(targets: number[], seconds: number) {
   return (
-    Number.isInteger(seconds) &&
-    seconds >= 10 &&
-    seconds <= 3600 &&
+    validSeconds(seconds) &&
     Array.isArray(targets) &&
     targets.length <= options.length &&
     new Set(targets).size === targets.length &&

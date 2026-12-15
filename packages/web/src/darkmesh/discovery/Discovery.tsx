@@ -13,6 +13,9 @@ import {
   bluetoothWatchSupport,
   expectedTx,
   matches,
+  minSeconds,
+  maxSeconds,
+  validSeconds,
   options,
   pending,
   Preset,
@@ -434,7 +437,10 @@ export default function Discovery() {
     link: typeof d.connection;
     primary: ReturnType<typeof d.channels.get>;
   }>();
-  const [seconds, setSeconds] = useState(60);
+  const [duration, setDuration] = useState("60");
+  const [customSeconds, setCustomSeconds] = useState("");
+  const seconds = Number(duration === "custom" ? customSeconds : duration);
+  const durationValid = validSeconds(seconds);
   const [saved, setSaved] = useState(() => history(self));
   useEffect(() => {
     setSaved(history(self));
@@ -578,18 +584,37 @@ export default function Discovery() {
           <div className="flex flex-wrap items-center gap-3">
             <select
               className="rounded-lg border border-zinc-500 bg-background-secondary p-2"
-              aria-label="Seconds / preset"
-              value={seconds}
-              onChange={(e) => setSeconds(Number(e.target.value))}
+              aria-label={it ? "Secondi per preset" : "Seconds / preset"}
+              value={duration}
+              onChange={(e) => setDuration(e.target.value)}
             >
               {[30, 60, 120, 300, 600, 900].map((n) => (
                 <option key={n} value={n}>
                   {n} s / preset
                 </option>
               ))}
+              <option value="custom">{it ? "Personalizzata" : "Custom"}</option>
             </select>
+            {duration === "custom" && (
+              <label className="flex items-center gap-2">
+                <input
+                  className="w-24 rounded-lg border border-zinc-500 bg-background-secondary p-2"
+                  type="number"
+                  inputMode="numeric"
+                  min={minSeconds}
+                  max={maxSeconds}
+                  step={1}
+                  required
+                  value={customSeconds}
+                  onChange={(e) => setCustomSeconds(e.target.value)}
+                  aria-invalid={!durationValid}
+                />
+                {it ? "Secondi per preset" : "Seconds per preset"} ({minSeconds}–{maxSeconds})
+              </label>
+            )}
             <Button
               disabled={
+                !durationValid ||
                 !self ||
                 !d.connection ||
                 d.connectionId == null ||
@@ -606,6 +631,13 @@ export default function Discovery() {
               {writing ? (it ? "Avvia scansione" : "Start scan") : it ? "Ascolta" : "Listen"}
             </Button>
           </div>
+          {!durationValid && customSeconds !== "" && (
+            <p role="alert" className="text-red-500">
+              {it
+                ? `Inserisci un numero intero da ${minSeconds} a ${maxSeconds} secondi.`
+                : `Enter a whole number from ${minSeconds} to ${maxSeconds} seconds.`}
+            </p>
+          )}
         </>
       )}
       {error && (

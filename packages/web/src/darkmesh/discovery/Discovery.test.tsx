@@ -4,13 +4,14 @@ import { create } from "@bufbuild/protobuf";
 import { Protobuf } from "@meshtastic/core";
 import type { Device } from "@core/stores";
 import Discovery, { RestoreNotice, ScanProgress } from "./Discovery";
-import { observeRadio, Preset, useScan } from "./scan";
+import * as discovery from "./scan";
 
+const { observeRadio, Preset, useScan } = discovery;
 let radio: Device;
 vi.mock("@core/stores", () => ({ useDevice: () => radio, useNodeDB: () => ({}) }));
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => vi.fn() }));
 
-it("lets users choose all seven presets before the radio is ready, and checks consent again if the selection changes", () => {
+function setupRadio() {
   const link = {
     events: {
       onMyNodeInfo: { subscribe: (fn: Function) => fn({ myNodeNum: 42 }) },
@@ -37,6 +38,55 @@ it("lets users choose all seven presets before the radio is ready, and checks co
     channels: new Map([[0, { role: 1, settings: { name: "Test", psk: new Uint8Array(16) } }]]),
     pendingSettingsChanges: true,
   } as unknown as Device;
+  return link;
+}
+
+it("validates custom seconds for listening and scanning and preserves the fixed options", () => {
+  setupRadio();
+  radio.pendingSettingsChanges = false;
+  const scan = vi.spyOn(discovery, "scan").mockResolvedValue(undefined);
+  try {
+    render(<Discovery />);
+    const duration = screen.getByRole("combobox", { name: "Seconds / preset" });
+    expect(duration).toHaveValue("60");
+    fireEvent.change(duration, { target: { value: "custom" } });
+    const input = screen.getByRole("spinbutton", { name: /Seconds per preset/ });
+    const listen = screen.getByRole("button", { name: "Listen" });
+    expect(listen).toBeDisabled();
+    for (const value of ["9", "3601", "10.5"]) {
+      fireEvent.change(input, { target: { value } });
+      expect(listen).toBeDisabled();
+      expect(screen.getByRole("alert")).toHaveTextContent(/whole number/);
+    }
+    for (const value of ["10", "3600", "47"]) {
+      fireEvent.change(input, { target: { value } });
+      expect(listen).toBeEnabled();
+    }
+    fireEvent.click(listen);
+    expect(scan).toHaveBeenLastCalledWith(radio, [], 47, expect.anything());
+    fireEvent.change(duration, { target: { value: "120" } });
+    expect(screen.queryByRole("spinbutton")).toBeNull();
+    fireEvent.click(listen);
+    expect(scan).toHaveBeenLastCalledWith(radio, [], 120, expect.anything());
+    fireEvent.change(duration, { target: { value: "custom" } });
+    const custom = screen.getByRole("spinbutton");
+    expect(custom).toHaveValue(47);
+    fireEvent.click(screen.getByRole("checkbox", { name: "LONG_FAST" }));
+    const start = screen.getByRole("button", { name: "Start scan" });
+    expect(start).toBeDisabled();
+    fireEvent.click(screen.getByRole("checkbox", { name: /Allow temporary/ }));
+    fireEvent.change(custom, { target: { value: "" } });
+    expect(start).toBeDisabled();
+    fireEvent.change(custom, { target: { value: "75" } });
+    fireEvent.click(start);
+    expect(scan).toHaveBeenLastCalledWith(radio, [Preset.LONG_FAST], 75, expect.anything());
+  } finally {
+    scan.mockRestore();
+  }
+});
+
+it("lets users choose all seven presets before the radio is ready, and checks consent again if the selection changes", () => {
+  const link = setupRadio();
   const { rerender } = render(<Discovery />);
   const boxes = screen.getAllByRole("checkbox");
   expect(boxes).toHaveLength(7);

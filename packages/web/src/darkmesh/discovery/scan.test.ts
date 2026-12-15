@@ -313,10 +313,10 @@ it.each([true, false])(
   },
 );
 
-it("resumes 2/4 after timeout and reload, preserves LONG_FAST and restores the original profile", async () => {
+it.each([300, 47])("resumes 2/4 with %i seconds per preset", async (seconds) => {
   const targets = [Preset.LONG_FAST, Preset.MEDIUM_FAST, Preset.MEDIUM_SLOW, Preset.SHORT_SLOW];
   Object.assign(d.config.lora!, { modemPreset: Preset.MEDIUM_FAST, channelNum: 1 });
-  const first = scan(d, targets, 300);
+  const first = scan(d, targets, seconds);
   await vi.advanceTimersByTimeAsync(1000);
   reconnect = false;
   await vi.advanceTimersByTimeAsync(480000);
@@ -329,12 +329,16 @@ it("resumes 2/4 after timeout and reload, preserves LONG_FAST and restores the o
   reconnect = true;
   d = { ...d, connectionId: 8, connection: link(), config: { ...d.config, lora: writes[1] } };
   const { plan } = resumable(d)!;
-  expect(plan).toMatchObject({ next: 1, targets, seconds: 300, start });
+  expect(plan).toMatchObject({ next: 1, targets, seconds, start });
   const resumed = scan(d, [], 0, { resume: plan });
   await vi.advanceTimersByTimeAsync(500);
-  expect(useScan.getState()).toMatchObject({ phase: "listen", step: "2/4", label: "MEDIUM_FAST" });
+  expect(useScan.getState()).toMatchObject({
+    phase: "listen",
+    step: "2/4",
+    label: "MEDIUM_FAST",
+  });
   expect(writes).toHaveLength(2);
-  await vi.advanceTimersByTimeAsync(902000);
+  await vi.advanceTimersByTimeAsync(seconds * 3000 + 2000);
   await resumed;
   expect(writes.map((r) => r.modemPreset)).toEqual([...targets, Preset.MEDIUM_FAST]);
   expect(writes.at(-1)).toMatchObject({ channelNum: 1, txEnabled: true });
@@ -350,7 +354,7 @@ it("resumes 2/4 after timeout and reload, preserves LONG_FAST and restores the o
   expect(history[0]).toMatchObject({
     start,
     stopped: false,
-    results: targets.map((t) => ({ label: Preset[t], seconds: 300 })),
+    results: targets.map((t) => ({ label: Preset[t], seconds })),
   });
 });
 
