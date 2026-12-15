@@ -4,6 +4,12 @@
     "channelName": "Canale {{channelName}}",
     "broadcastLabel": "Principale",
     "channelIndex": "Ch {{index}}",
+    "addContact": "Aggiungi contatto da URL",
+    "contactUrl": "URL del contatto",
+    "add": "Aggiungi",
+    "replace": "Sostituisci",
+    "channelsUrl": "URL dei canali",
+    "copyUrl": "Copia URL dei canali",
     "import": "Importa",
     "export": "Esporta"
   },

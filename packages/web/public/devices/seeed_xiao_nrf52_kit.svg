@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-labelledby="name">
+  <title id="name">XIAO nRF52840 Kit</title>
+  <rect x="9" y="9" width="46" height="50" rx="6" fill="#183c38" stroke="#90d5d0" stroke-width="2"/>
+  <path d="M9 15v41m46-41v41" stroke="#e9b86c" stroke-width="5" stroke-dasharray="4 2"/>
+  <rect x="22" y="3" width="20" height="11" rx="3" fill="#c6d3db"/>
+  <path d="M26 7h12" stroke="#192832" stroke-width="3"/>
+  <rect x="17" y="19" width="30" height="22" rx="2" fill="#101e29" stroke="#73969f"/>
+  <text x="32" y="34" text-anchor="middle" fill="#fff" font-family="monospace" font-size="11" font-weight="bold">XIAO</text>
+  <path d="M17 51h5v-5h6v7h7v-7h6v5h6" fill="none" stroke="#46e6c6" stroke-width="2"/>
+</svg>

@@ -172,7 +172,9 @@
       "label": "Override Duty Cycle"
     },
     "overrideFrequency": {
-      "description": "Override frequency",
+      "automatic": "Override off (0). Estimated automatic frequency {{frequency}} MHz.",
+      "description": "Set to 0 to use the automatic frequency.",
+      "disable": "Disable override",
       "label": "Override Frequency"
     },
     "region": {

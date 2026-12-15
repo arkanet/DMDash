@@ -3,12 +3,13 @@ import type {
   GenericFormElementProps,
 } from "@components/Form/DynamicForm.tsx";
 import { Input } from "@components/UI/Input.tsx";
-import type { ChangeEventHandler } from "react";
+import type { ChangeEventHandler, ReactNode } from "react";
 import { type FieldValues, useController } from "react-hook-form";
 
 export interface InputFieldProps<T> extends BaseFormBuilderProps<T> {
   type: "text" | "number" | "password";
   inputChange?: ChangeEventHandler;
+  afterInput?: ReactNode;
   prefix?: string;
   properties?: {
     id?: string;
@@ -102,6 +103,7 @@ export function GenericInput<T extends FieldValues>({
         variant={error ? "invalid" : isDirty ? "dirty" : "default"}
       />
 
+      {field.afterInput}
       {fieldLength?.showCharacterCount && fieldLength.max && (
         <div className="absolute inset-y-0 right-0 flex items-center pr-3 text-sm text-slate-900 dark:text-slate-200">
           {currentLength}/{fieldLength.max}

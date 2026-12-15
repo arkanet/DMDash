@@ -4,6 +4,12 @@
     "channelName": "Channel: {{channelName}}",
     "broadcastLabel": "Primary",
     "channelIndex": "Ch {{index}}",
+    "addContact": "Add contact by URL",
+    "contactUrl": "Contact URL",
+    "add": "Add",
+    "replace": "Replace",
+    "channelsUrl": "Channels URL",
+    "copyUrl": "Copy channels URL",
     "import": "Import",
     "export": "Export"
   },

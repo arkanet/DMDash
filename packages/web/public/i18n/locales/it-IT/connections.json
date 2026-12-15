@@ -1,38 +1,68 @@
 {
+  "none": "Nessuno (disattiva)",
+  "connectedRadio": "Connesso alla radio",
+  "notConnected": "Non connesso",
+  "ipAddress": "Indirizzo IP o nome host",
+  "useAddress": "Aggiungi indirizzo di rete",
   "page": {
-    "title": "Connect to device",
-    "description": "Add a device connection via HTTP, Bluetooth, or Serial. Your saved connections will be saved in your browser."
+    "title": "Connessioni",
+    "description": "Aggiungi una radio Bluetooth, USB o di rete. Le connessioni restano salvate su questo dispositivo."
   },
   "button": {
-    "backToApp": "Back to app"
+    "backToApp": "Torna alla mappa",
+    "addConnection": "Aggiungi connessione",
+    "retry": "Riprova",
+    "setDefault": "Imposta come predefinita",
+    "unsetDefault": "Rimuovi predefinita"
   },
   "connectionType_ble": "BLE",
   "connectionType_serial": "Seriale",
   "connectionType_network": "Rete",
-  "deleteConnection": "Delete connection",
-  "areYouSure": "This will remove {{name}}. You canot undo this action.",
-  "moreActions": "More actions",
+  "deleteConnection": "Elimina connessione",
+  "areYouSure": "Vuoi eliminare {{name}}? Questa operazione è irreversibile.",
+  "moreActions": "Altre azioni",
   "noConnections": {
-    "title": "No connections yet.",
+    "title": "Nessuna radio salvata",
     "description": "Create your first connection. It will connect immediately and be saved for later."
   },
-  "lastConnectedAt": "Last connected: {{date}}",
-  "neverConnected": "Never connected",
+  "lastConnectedAt": "Ultima connessione {{date}}",
+  "neverConnected": "Mai connesso",
   "toasts": {
     "connected": "Connesso",
-    "nowConnected": "{{name}} is now connected",
-    "nowDisconnected": "{{name}} are now disconnecte",
+    "nowConnected": "{{name}} è connesso",
+    "nowDisconnected": "{{name}} è disconnesso",
     "disconnected": "Disconnesso",
-    "failed": "Failed to connect",
+    "failed": "Connessione fallita",
     "checkConnection": "Controlla il dispositivo o le impostazioni e riprova",
-    "defaultSet": "Default set",
-    "defaultConnection": "Default connection is now {{nameisconnected}}",
-    "deleted": "Deleted",
-    "deletedByName": "{{name}} was removed",
+    "defaultSet": "Preferenze aggiornate",
+    "defaultConnection": "Connessione predefinita aggiornata per {{name}}",
+    "deleted": "Connessione eliminata",
+    "deletedByName": "{{name}} è stato rimosso",
     "pickConnectionAgain": "Could not connect. You may need to reselect the device/port.",
-    "added": "Connection added",
-    "savedByName": "{{name}} saved.",
+    "added": "Connessione aggiunta",
+    "savedByName": "{{name}} salvato.",
     "savedCantConnect": "The connection was saved but could not connect.",
     "checkConnetion": "Check your device or settings and try again"
-  }
+  },
+  "search": "Cerca per nome o indirizzo",
+  "shortSearch": "Cerca…",
+  "transports": "Tutti i trasporti",
+  "list": "Elenco",
+  "cards": "Schede",
+  "noResults": "Nessun risultato",
+  "tools": "Strumenti",
+  "guide": "Guida",
+  "states": {
+    "connected": "Connesso",
+    "disconnected": "Disconnesso",
+    "disconnecting": "Disconnessione",
+    "connecting": "Connessione",
+    "reconnecting": "Riconnessione",
+    "configuring": "Configurazione",
+    "online": "Disponibile",
+    "error": "Errore"
+  },
+  "default": "Predefinita",
+  "permitted": "Bluetooth già autorizzati dal browser",
+  "remember": "Aggiungi alla lista"
 }

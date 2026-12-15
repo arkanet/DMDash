@@ -32,7 +32,7 @@ import {
 import { Suspense, useEffect, useMemo, useState } from "react";
 import type { UseFormReturn } from "react-hook-form";
 import { useTranslation } from "react-i18next";
-import { QRCode } from "react-qrcode-logo";
+import { ChannelQRCode } from "./ChannelQRCode";
 
 interface ConfigProps {
   onFormInit: <T extends object>(methods: UseFormReturn<T>) => void;
@@ -472,10 +472,10 @@ export const Channels = ({ onFormInit, standalone = false }: ConfigProps) => {
         <div className="space-y-5 bg-background-primary p-4 text-text-primary md:hidden dark:bg-[#101010] dark:text-zinc-100">
           <div className="space-y-3">
             <Label className="text-lg text-text-primary dark:text-zinc-200">
-              Add Contact by URL
+              {t("page.addContact")}
             </Label>
             <Input
-              placeholder="Contact URL"
+              placeholder={t("page.contactUrl")}
               value={contactUrl}
               onChange={(event) => setContactUrl(event.target.value)}
               className="h-14 border-zinc-400 bg-transparent text-lg text-text-primary dark:border-zinc-600 dark:text-zinc-100"
@@ -485,7 +485,7 @@ export const Channels = ({ onFormInit, standalone = false }: ConfigProps) => {
               onClick={importContact}
               className="h-12 w-full bg-background-secondary text-lg text-text-primary disabled:opacity-45 dark:bg-[#303030] dark:text-zinc-100"
             >
-              Aggiungere
+              {t("page.add")}
             </Button>
           </div>
 
@@ -591,25 +591,25 @@ export const Channels = ({ onFormInit, standalone = false }: ConfigProps) => {
           ) : (
             <div className="grid grid-cols-2 gap-3">
               <Button
-                variant={!qrCodeAdd ? "default" : "outline"}
+                variant="ghost"
+                aria-pressed={!qrCodeAdd}
                 onClick={() => setQrCodeAdd(false)}
-                className="h-12 border-[#8d0606] bg-[#8d0606] text-lg text-white"
+                className="h-12 border border-[#8d0606] text-lg aria-pressed:bg-[#b22222] aria-pressed:text-white dark:aria-pressed:bg-[#b22222]"
               >
-                Replace
+                {t("page.replace")}
               </Button>
               <Button
-                variant={qrCodeAdd ? "default" : "outline"}
+                variant="ghost"
+                aria-pressed={qrCodeAdd}
                 onClick={() => setQrCodeAdd(true)}
-                className="h-12 border-[#8d0606] bg-[#8d0606] text-lg text-white"
+                className="h-12 border border-[#8d0606] text-lg aria-pressed:bg-[#b22222] aria-pressed:text-white dark:aria-pressed:bg-[#b22222]"
               >
-                Add
+                {t("page.add")}
               </Button>
             </div>
           )}
 
-          <div className="bg-white p-3">
-            <QRCode value={qrCodeUrl} size={260} qrStyle="squares" />
-          </div>
+          <ChannelQRCode value={qrCodeUrl} />
 
           <div className="space-y-2">
             <Label className="text-text-secondary dark:text-zinc-300">URL</Label>
@@ -622,6 +622,7 @@ export const Channels = ({ onFormInit, standalone = false }: ConfigProps) => {
               <Button
                 variant="outline"
                 className="h-14 border-zinc-700 bg-transparent px-4"
+                aria-label={t("page.copyUrl")}
                 onClick={() => void navigator.clipboard?.writeText(qrCodeUrl)}
               >
                 <CopyIcon className="size-5" />
@@ -631,7 +632,7 @@ export const Channels = ({ onFormInit, standalone = false }: ConfigProps) => {
 
           <div className="space-y-3">
             <Input
-              placeholder="Channels URL"
+              placeholder={t("page.channelsUrl")}
               value={channelImportUrl}
               onChange={(event) => setChannelImportUrl(event.target.value)}
               className="h-14 border-zinc-400 bg-transparent text-lg text-text-primary dark:border-zinc-600 dark:text-zinc-100"

@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-15 - DarkMesh Web
+
+- Redesigned the connections page for desktop and mobile, with saved list and grid views, transport filters and a centered channel QR code.
+- Added Local Mesh Discovery with passive listening, multi-preset scans, custom intervals from 10 to 3,600 seconds per preset, Bluetooth recovery and verification of the original LoRa settings, including TX.
+- Added Web Flasher for ESP32, nRF52840 and RP2040 with DarkMesh and Meshtastic firmware selection, serial monitoring and UF2 support. Serial controls follow browser permissions and connected ports. Firmware downloads remain available without Web Serial.
+- Added board icons for Heltec Mesh Node T096 and XIAO nRF52840 Kit. Ambiguous hardware IDs still require a matching target or manual selection.
+
+See the [feature guide and test notes](docs/darkmesh-web-review.md).
+
 ## 2026-07-27 - DarkMesh App and Firmware 2.7.26 Alignment
 
 This changelog entry covers the latest 7 commits on `fix-update`, from `206ee38c4` through `7c457d2dc`.

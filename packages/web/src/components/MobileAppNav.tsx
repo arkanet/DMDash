@@ -118,7 +118,11 @@ export function MobileAppNav({ actions, subNav }: MobileAppNavProps) {
       return;
     }
 
-    if (activeLocalConnection.type !== "bluetooth" && activeLocalConnection.type !== "serial") {
+    // Web Bluetooth retries and their deadline belong to the connection manager.
+    if (
+      activeLocalConnection.type !== "serial" &&
+      !(activeLocalConnection.type === "bluetooth" && activeLocalConnection.transport === "native")
+    ) {
       return;
     }
 

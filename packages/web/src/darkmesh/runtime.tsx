@@ -1,3 +1,4 @@
+import { pending, useScan } from "./discovery/scan";
 import { useToast } from "@core/hooks/useToast.ts";
 import { useNotifications } from "@core/hooks/useNotifications.ts";
 import {
@@ -93,7 +94,9 @@ async function forwardHuntPacket<T>(
 }
 
 export function DarkMeshRuntime() {
-  const { connection, traceroutes: deviceTraceroutes } = useDevice();
+  const { connection: radio, myNodeNum, traceroutes: deviceTraceroutes } = useDevice();
+  const scanning = useScan((s) => s.phase !== "idle" && !!myNodeNum && pending(myNodeNum));
+  const connection = scanning || (myNodeNum && pending(myNodeNum)) ? undefined : radio;
   const { getMyNode, getNode, getNodes, getNodeError } = useNodeDB();
   const selectedDeviceId = useAppStore((state) => state.selectedDeviceId);
   const huntEnabled = useDarkMeshStore((state) =>

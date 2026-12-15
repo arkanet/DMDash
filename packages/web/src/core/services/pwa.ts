@@ -3,6 +3,7 @@ export const APP_SERVICE_WORKER_SCOPE = "/";
 
 export async function registerAppServiceWorker(): Promise<ServiceWorkerRegistration | undefined> {
   if (
+    import.meta.env.VITE_IS_PREVIEW ||
     typeof navigator === "undefined" ||
     !("serviceWorker" in navigator) ||
     typeof window === "undefined" ||

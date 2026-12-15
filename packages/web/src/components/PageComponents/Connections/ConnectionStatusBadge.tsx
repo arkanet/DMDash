@@ -1,8 +1,9 @@
-import { Button } from "@app/components/UI/Button";
+import { useTranslation } from "react-i18next";
 import type { Connection } from "@app/core/stores/deviceStore/types";
 import { cn } from "@core/utils/cn.ts";
 
 export function ConnectionStatusBadge({ status }: { status: Connection["status"] }) {
+  const { t } = useTranslation("connections");
   let color = "";
   let displayStatus: string = status;
   let isBlinking = false;
@@ -37,7 +38,7 @@ export function ConnectionStatusBadge({ status }: { status: Connection["status"]
       break;
     case "error":
       color = "bg-[#D32F2F]";
-      displayStatus = "lost connect";
+      displayStatus = "error";
       textColor = "text-[#D32F2F]";
       isBlinking = true;
       break;
@@ -45,14 +46,14 @@ export function ConnectionStatusBadge({ status }: { status: Connection["status"]
       color = "bg-gray-400";
   }
   return (
-    <Button variant="subtle" className="inline-flex items-center gap-2">
+    <span className="inline-flex items-center gap-2">
       <span
         className={cn("h-2.5 w-2.5 rounded-full", color, isBlinking && "darkmesh-status-blink")}
         aria-hidden="true"
       />
       <span className={cn("text-xs capitalize", textColor, isBlinking && "darkmesh-status-blink")}>
-        {displayStatus}
+        {t(`states.${displayStatus}`)}
       </span>
-    </Button>
+    </span>
   );
 }

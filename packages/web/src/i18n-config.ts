@@ -34,7 +34,7 @@ i18next
     },
     supportedLngs: [...supportedLocaleCodes],
     load: "currentOnly",
-    nonExplicitSupportedLngs: true,
+    nonExplicitSupportedLngs: false,
     detection: {
       order: ["localStorage", "navigator"],
       caches: ["localStorage"],

@@ -1,3 +1,4 @@
+import Discovery from "./discovery/Discovery";
 import { create } from "@bufbuild/protobuf";
 import { GatewayHeader } from "@components/PageComponents/DarkMesh/GatewayHeader.tsx";
 import { PageLayout } from "@components/PageLayout.tsx";
@@ -59,7 +60,7 @@ function DashboardCard({
     <details
       open={isOpen}
       onToggle={(event) => setIsOpen(event.currentTarget.open)}
-      className="group rounded-lg border text-slate-900 shadow-sm dark:text-slate-100 border-slate-200/80 bg-white/90 backdrop-blur-sm dark:border-zinc-800 dark:bg-zinc-950/85"
+      className="group rounded-lg border text-slate-900 shadow-sm dark:text-slate-100 border-slate-200/80 bg-white/90 backdrop-blur-sm dark:border-[#393b43] dark:bg-[#212329]"
     >
       <summary className="flex cursor-pointer list-none items-start justify-between gap-4 p-6 [&::-webkit-details-marker]:hidden">
         <div className="flex flex-col space-y-1.5">
@@ -414,6 +415,9 @@ const DarkMeshDashboardPage = () => {
       {/* Top dashboard header removed per design update */}
 
       <div className="mt-6 flex w-full flex-col gap-6">
+        <DashboardCard title="Local Mesh Discovery">
+          <Discovery />
+        </DashboardCard>
         <DashboardCard
           title="Distress Beacon"
           description="Send DarkMesh-style periodic distress beacons with optional Plus Code location and UTC timestamp."

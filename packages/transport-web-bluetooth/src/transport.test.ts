@@ -26,7 +26,7 @@ function stubWebBluetooth() {
   let lastWritten: Uint8Array | undefined;
   let isConnected = true;
   let failReadCount = 0;
-  let logValue = new DataView(new ArrayBuffer(0));
+  let logValue: DataView = new DataView(new ArrayBuffer(0));
 
   // fromRadioCharacteristic: read bytes from queue, one buffer per read
   const fromRadioCharacteristic: BluetoothRemoteGATTCharacteristic = {
@@ -159,6 +159,9 @@ function stubWebBluetooth() {
 
   // helper actions for tests/contract
   return {
+    device: fakeDevice,
+    service: primaryService,
+    queueWithoutNotification: (u8: Uint8Array) => incomingQueue.push(u8),
     pushIncoming: (u8: Uint8Array) => {
       incomingQueue.push(u8);
       charEmitter.dispatchEvent(new Event("characteristicvaluechanged"));
@@ -364,4 +367,75 @@ describe("TransportWebBluetooth (contract)", () => {
       vi.unstubAllGlobals();
     }
   });
+});
+
+it("does not discover stale services if a canceled GATT connection eventually resolves", async () => {
+  const controller = new AbortController();
+  const lookup = vi.fn();
+  const server = { getPrimaryService: lookup } as unknown as BluetoothRemoteGATTServer;
+  let finish!: (value: BluetoothRemoteGATTServer) => void;
+  const device = {
+    gatt: {
+      connect: () =>
+        new Promise<BluetoothRemoteGATTServer>((resolve) => {
+          finish = resolve;
+        }),
+    },
+  } as unknown as BluetoothDevice;
+  const connected = vi.fn();
+  const opening = TransportWebBluetooth.createFromDevice(
+    device,
+    controller.signal,
+    false,
+    connected,
+  );
+  controller.abort();
+  finish(server);
+  await expect(opening).rejects.toMatchObject({ name: "AbortError" });
+  expect(lookup).not.toHaveBeenCalled();
+  expect(connected).not.toHaveBeenCalled();
+});
+
+it("distinguishes a connected radio from a failed service lookup", async () => {
+  const connected = vi.fn();
+  const device = {
+    gatt: {
+      connect: async () => ({
+        getPrimaryService: async () => {
+          expect(connected).toHaveBeenCalledOnce();
+          throw Error("service unavailable");
+        },
+      }),
+    },
+  } as unknown as BluetoothDevice;
+  await expect(
+    TransportWebBluetooth.createFromDevice(device, undefined, false, connected),
+  ).rejects.toThrow("service unavailable");
+});
+
+it("drains the data characteristic on a fallback link without notifications and stops polling on disconnect", async () => {
+  vi.useFakeTimers();
+  const ble = stubWebBluetooth();
+  try {
+    const lookup = vi.spyOn(ble.service, "getCharacteristic");
+    const transport = await TransportWebBluetooth.createFromDevice(ble.device, undefined, true);
+    const reader = transport.fromDevice.getReader();
+    expect(lookup.mock.calls.map((call) => call[0])).toEqual([
+      TransportWebBluetooth.ToRadioUuid,
+      TransportWebBluetooth.FromRadioUuid,
+    ]);
+    await reader.read();
+    await reader.read();
+    const data = new Uint8Array([9, 10, 11]);
+    ble.queueWithoutNotification(data);
+    await vi.advanceTimersByTimeAsync(800);
+    expect((await reader.read()).value).toEqual({ type: "packet", data });
+    await transport.disconnect();
+    expect(vi.getTimerCount()).toBe(0);
+    reader.releaseLock();
+  } finally {
+    ble.cleanup();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  }
 });

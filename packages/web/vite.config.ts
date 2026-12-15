@@ -1,3 +1,4 @@
+import serveFirmware from "../../api/firmware";
 import { execSync } from "node:child_process";
 import path from "node:path";
 import process from "node:process";
@@ -169,6 +170,10 @@ function darkMeshHuntDevProxy() {
           return;
         }
 
+        if (pathname === "/api/firmware") {
+          void serveFirmware(req, res);
+          return;
+        }
         if (pathname === "/api/network/discover") {
           void handleNetworkDiscoveryProxy(req, res);
           return;
@@ -225,23 +230,21 @@ export default defineConfig(({ mode }) => {
         },
       }),
       VitePWA({
+        useCredentials: true,
+        disable: process.env.VERCEL_ENV === "preview",
         strategies: "injectManifest",
         srcDir: "src",
         filename: "sw.ts",
         manifestFilename: "site.webmanifest",
-        includeAssets: [
-          "favicon.ico",
-          "apple-touch-icon.png",
-          "logo_black.svg",
-          "darkmesh-dashboard-logo.png",
-          "darkmesh-dashboard-180.png",
-          "darkmesh-dashboard-192.png",
-          "darkmesh-dashboard-512.png",
-        ],
+        // PNG and ICO are already matched by Workbox. The plugin adds the manifest.
+        includeAssets: ["logo_black.svg"],
+        includeManifestIcons: false,
         injectRegister: "script",
         registerType: "autoUpdate",
         injectManifest: {
-          globPatterns: ["**/*.{html,js,css,png,ico,webmanifest,json,woff2,txt}"],
+          // assetsDir is "./", so the plugin default treats every file as hashed.
+          dontCacheBustURLsMatching: /-[\w-]{8}\.(?:js|css|woff2)$/,
+          globPatterns: ["**/*.{html,js,css,png,ico,json,woff2,txt}"],
           globIgnores: ["**/guide/**"],
           maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
         },
@@ -302,6 +305,7 @@ export default defineConfig(({ mode }) => {
       include: ["react/jsx-runtime"],
     },
     define: {
+      "import.meta.env.VITE_IS_PREVIEW": JSON.stringify(process.env.VERCEL_ENV === "preview"),
       "import.meta.env.VITE_COMMIT_HASH": JSON.stringify(hash),
       "import.meta.env.VITE_VERSION": JSON.stringify(version),
       "import.meta.env.VITE_DARKMESH_PUBLIC_ORIGIN": JSON.stringify(publicOrigin),

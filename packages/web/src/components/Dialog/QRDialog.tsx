@@ -14,7 +14,7 @@ import { Protobuf, type Types } from "@meshtastic/core";
 import { fromByteArray } from "base64-js";
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { QRCode } from "react-qrcode-logo";
+import { ChannelQRCode } from "../PageComponents/Channels/ChannelQRCode";
 import { Checkbox } from "../UI/Checkbox/index.tsx";
 
 export interface QRDialogProps {
@@ -60,12 +60,15 @@ export const QRDialog = ({ open, onOpenChange, loraConfig, channels }: QRDialogP
           <DialogTitle>{t("qr.title")}</DialogTitle>
           <DialogDescription>{t("qr.description")}</DialogDescription>
         </DialogHeader>
-        <div className="grid gap-4 py-4">
-          <div className="flex gap-3 px-4 py-5 sm:p-6">
-            <div className="flex w-40 flex-col gap-2">
+        <div className="grid min-w-0 gap-4">
+          <div className="flex min-w-0 flex-col gap-4">
+            <div className="grid max-h-36 grid-cols-1 gap-2 overflow-auto sm:grid-cols-2">
               {allChannels.map((channel) => (
-                <div className="flex justify-between" key={channel.index}>
-                  <Label>
+                <div
+                  className="flex min-w-0 items-center justify-between gap-2"
+                  key={channel.index}
+                >
+                  <Label className="truncate">
                     {channel.settings?.name.length
                       ? channel.settings.name
                       : channel.role === Protobuf.Channel.Channel_Role.PRIMARY
@@ -89,7 +92,7 @@ export const QRDialog = ({ open, onOpenChange, loraConfig, channels }: QRDialogP
                 </div>
               ))}
             </div>
-            <QRCode value={qrCodeUrl} size={200} qrStyle="dots" />
+            <ChannelQRCode value={qrCodeUrl} size={220} />
           </div>
           <div className="flex justify-center">
             <button

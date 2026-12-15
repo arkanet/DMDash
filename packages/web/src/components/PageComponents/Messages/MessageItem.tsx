@@ -834,8 +834,8 @@ export const MessageItem = ({
           <div
             className={cn(
               "flex min-w-0 max-w-[min(42rem,100%)] flex-col gap-0.5 rounded-xl px-3 py-2 shadow-[0_2px_8px_rgba(0,0,0,0.24)]",
-              "bg-slate-100 dark:bg-[#2f2f2f]",
-              isSender && "justify-self-end rounded-tr bg-slate-200 dark:bg-[#292929]",
+              "bg-white dark:bg-[#25282f]",
+              isSender && "justify-self-end rounded-tr bg-[#ebeae7] dark:bg-[#35312f]",
             )}
           >
             <div
