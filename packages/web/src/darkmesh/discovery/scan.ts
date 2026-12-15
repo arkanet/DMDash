@@ -43,6 +43,7 @@ export type BleEvent =
   | "config-incomplete"
   | "configured"
   | "manual"
+  | "choice-required"
   | "paused"
   | "timeout"
   | "disconnected";
@@ -70,12 +71,16 @@ function trace(session: Session, phase: BleTrace["phase"], preset: string) {
   const started = Date.now();
   const entry: BleTrace = { preset, phase, events: [] };
   (session.bluetooth ??= []).push(entry);
-  return (event: BleEvent) => {
+  function record(event: BleEvent) {
+    if (event === "choice-required" || event === "manual")
+      record.requiresChoice = event === "choice-required";
     if (entry.events.length === 80) entry.events.splice(1, 1);
     entry.events.push({ ms: Date.now() - started, event });
     if (event === "out-of-range" || event === "advertisement" || event === "gatt-ready")
       publish({ outOfRange: event === "out-of-range" });
-  };
+  }
+  record.requiresChoice = false;
+  return record;
 }
 type State = {
   phase: "idle" | "listen" | "tune" | "restore";
@@ -141,12 +146,12 @@ type ReconnectHandler = (
   record: (event: BleEvent) => void,
 ) => void | (() => void);
 const handlers = new WeakMap<Link, ReconnectHandler>();
-const limitedBluetooth = new WeakSet<Link>();
-export function lacksBluetoothWatch(link: Device["connection"]) {
-  return !!link && limitedBluetooth.has(link);
+const watchSupport = new WeakMap<Link, boolean>();
+export function bluetoothWatchSupport(link: Device["connection"]) {
+  return link ? watchSupport.get(link) : undefined;
 }
 export function observeRadio(link: Link, reconnect?: ReconnectHandler, watchAvailable?: boolean) {
-  if (reconnect && watchAvailable === false) limitedBluetooth.add(link);
+  if (reconnect && watchAvailable !== undefined) watchSupport.set(link, watchAvailable);
   if (reconnect) handlers.set(link, reconnect);
   const snapshot: { self?: number; primary?: boolean; lora?: boolean } = {};
   snapshots.set(link, snapshot);
@@ -305,7 +310,8 @@ async function tune(session: Session, id: number, goal: Home) {
         if (!restored && !matches(after.lora, goal)) throw Error("LoRa readback");
         return;
       }
-      if (Date.now() >= deadline) deadline = await pauseForBluetooth(session, id, record);
+      if (record?.requiresChoice || Date.now() >= deadline)
+        deadline = await pauseForBluetooth(session, id, record);
       publish({ left: Math.max(0, Math.ceil((deadline - Date.now()) / 1000)) });
     }
   } finally {

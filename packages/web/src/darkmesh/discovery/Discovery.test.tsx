@@ -19,7 +19,7 @@ it("lets users choose all seven presets before the radio is ready, and checks co
     },
     setConfig: vi.fn(),
   };
-  observeRadio(link as unknown as NonNullable<Device["connection"]>);
+  observeRadio(link as unknown as NonNullable<Device["connection"]>, vi.fn(), false);
   radio = {
     connection: link,
     connectionId: 7,
@@ -45,6 +45,11 @@ it("lets users choose all seven presets before the radio is ready, and checks co
     expect(box).toBeChecked();
   }
   expect(screen.getByText(/Save or discard pending changes/)).toBeVisible();
+  expect(screen.getByText(/cannot watch BLE advertisements/)).toBeVisible();
+  observeRadio(radio.connection!, vi.fn(), true);
+  rerender(<Discovery />);
+  expect(screen.getByText(/BLE advertisement monitoring available/)).toBeVisible();
+  expect(screen.queryByText(/cannot watch BLE advertisements/)).toBeNull();
   const start = screen.getByRole("button", { name: "Start scan" });
   expect(start).toBeDisabled();
   radio.pendingSettingsChanges = false;

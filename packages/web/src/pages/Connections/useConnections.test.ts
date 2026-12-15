@@ -219,6 +219,8 @@ it.each([
   "wrong reply id",
   "missing readback",
   "range error without getDevices",
+  "cached peripheral lost on four presets",
+  "cached peripheral recovers on third attempt",
   "permission lookup hangs",
   "slow config",
   "silent config",
@@ -252,8 +254,10 @@ it.each([
   }
   const requestDevice = vi.fn().mockResolvedValue(bt);
   let currentBt = bt;
+  const cachedOnly = mode === "cached peripheral lost on four presets";
+  const thirdAttempt = mode === "cached peripheral recovers on third attempt";
   const getDevices =
-    mode === "range error without getDevices"
+    cachedOnly || thirdAttempt || mode === "range error without getDevices"
       ? undefined
       : vi.fn(async () => {
           if (mode === "permission lookup hangs") await new Promise(() => {});
@@ -386,6 +390,12 @@ it.each([
   const open = vi
     .spyOn(TransportWebBluetooth, "createFromDevice")
     .mockImplementation(async (device) => {
+      if (thirdAttempt && writes.length && Date.now() - committed < 30000)
+        throw new DOMException("Bluetooth Device is no longer in range.", "NotFoundError");
+      if (cachedOnly && writes.length > requestDevice.mock.calls.length) {
+        if (writes.length === 5) await new Promise(() => {});
+        throw new DOMException("Bluetooth Device is no longer in range.", "NotFoundError");
+      }
       if (
         mode.startsWith("restore timeout") &&
         writes.length === 5 &&
@@ -470,9 +480,9 @@ it.each([
           }),
       );
     const targets = [Preset.LONG_FAST, Preset.MEDIUM_FAST, Preset.MEDIUM_SLOW, Preset.SHORT_FAST];
-    const task = scan(device(), targets, 120);
+    const task = scan(device(), targets, cachedOnly ? 300 : 120);
     await vi.advanceTimersByTimeAsync(249);
-    expect(open).toHaveBeenCalledTimes(mode === "range error without getDevices" ? 2 : 1);
+    expect(open).toHaveBeenCalledTimes(!getDevices ? 2 : 1);
     await vi.advanceTimersByTimeAsync(1000);
     expect(open).toHaveBeenCalledTimes(
       [
@@ -491,7 +501,51 @@ it.each([
         ? 1
         : 2,
     );
-    if (mode === "hung" || mode === "permanent range error") {
+    if (cachedOnly) {
+      // Four cached handles rejected immediately, then a stalled GATT
+      // request while restoring. Do not retry the LoRa writes on selection.
+      for (let i = 0; i < 4; i++) {
+        await vi.advanceTimersByTimeAsync(i === 0 ? 18000 : 331000);
+        expect(useScan.getState().paused).toBeDefined();
+        expect(useScan.getState().step).toBe(`${i + 1}/4`);
+        const events = useScan.getState().pausedSession!.bluetooth!.at(-1)!.events;
+        expect(events.filter((e) => e.event === "out-of-range")).toHaveLength(3);
+        expect(events.map((e) => e.event)).toEqual(
+          expect.arrayContaining([
+            "list-unavailable",
+            "watch-unavailable",
+            "choice-required",
+            "paused",
+          ]),
+        );
+        expect(events.at(-1)!.ms).toBeLessThanOrEqual(31000);
+        const count = open.mock.calls.length;
+        await vi.advanceTimersByTimeAsync(65000);
+        expect(open).toHaveBeenCalledTimes(count);
+        expect(writes).toHaveLength(i + 1);
+        expect(await result.current.reselectBluetooth(conn.id)).toBe(true);
+      }
+      await vi.advanceTimersByTimeAsync(361000);
+      expect(useScan.getState().paused).toBeDefined();
+      expect(useScan.getState().phase).toBe("restore");
+      const events = useScan.getState().pausedSession!.bluetooth!.at(-1)!.events;
+      expect(events.map((e) => e.event)).toEqual(
+        expect.arrayContaining(["open-timeout", "timeout", "paused"]),
+      );
+      expect(events.at(-1)!.ms).toBeGreaterThanOrEqual(60000);
+      expect(await result.current.reselectBluetooth(conn.id)).toBe(true);
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(writes.map((r) => r.modemPreset)).toEqual([...targets, Preset.MEDIUM_FAST]);
+      expect(useScan.getState().latest?.results.map((r) => r.seconds)).toEqual([
+        300, 300, 300, 300,
+      ]);
+      expect(useScan.getState().latest?.restore).toMatchObject({
+        verified: true,
+        observedTx: true,
+        retried: false,
+      });
+      expect(pending(42)).toBe(false);
+    } else if (mode === "hung" || mode === "permanent range error") {
       await vi.advanceTimersByTimeAsync(47002);
       expect(saved().status).toBe("error");
       expect(pending(42)).toBe(true);
@@ -668,14 +722,16 @@ it.each([
         }
         expect(trace?.every((t) => t.events.at(-1)?.event === "configured")).toBe(true);
         expect(open.mock.calls.filter((call) => call[2])).toHaveLength(
-          [
-            "silent config",
-            "incomplete config",
-            "range error without getDevices",
-            "range until reboot",
-          ].includes(mode)
-            ? 2
-            : 0,
+          thirdAttempt
+            ? 10
+            : [
+                  "silent config",
+                  "incomplete config",
+                  "range error without getDevices",
+                  "range until reboot",
+                ].includes(mode)
+              ? 2
+              : 0,
         );
         expect(useScan.getState().latest?.restore).toEqual({
           expectedTx: true,

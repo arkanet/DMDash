@@ -169,7 +169,8 @@ const bleWindows = new Map<
       seen: ReturnType<typeof waitForAdvertisement>;
     };
     attempts?: number;
-    outOfRange?: boolean;
+    rangeMisses?: number;
+    cachedOnly?: boolean;
   }
 >();
 const opening = new Map<ConnectionId, AbortController>();
@@ -261,6 +262,8 @@ async function openBluetooth(
       const permitted = known?.find((d) => d.id === deviceId);
       record?.(permitted ? "device-listed" : known ? "device-missing" : "list-unavailable");
       device = permitted ?? initial;
+      if (recovery)
+        recovery.cachedOnly = !!device && !api.getDevices && !device.watchAdvertisements;
       if (device && refresh) {
         if (recovery?.watch?.device === device) {
           // Some adapters reject the watch while still connected. Retry
@@ -294,7 +297,15 @@ async function openBluetooth(
       device,
       signal,
       pollOnly,
-      record ? () => record("gatt-connected") : undefined,
+      record
+        ? () => {
+            if (recovery) {
+              recovery.cachedOnly = false;
+              recovery.rangeMisses = 0;
+            }
+            record("gatt-connected");
+          }
+        : undefined,
     );
     signal.throwIfAborted();
     return { device, transport };
@@ -350,7 +361,7 @@ function getNextConnectionReconnectDelay(id: ConnectionId): number {
     }
     return Math.max(
       recovery.retryAt - Date.now(),
-      recovery.outOfRange ? 8000 : CONNECTION_RECONNECT_INITIAL_DELAY_MS,
+      recovery.rangeMisses ? 8000 : CONNECTION_RECONNECT_INITIAL_DELAY_MS,
     );
   }
   const attempt = connectionReconnectAttempts.get(id) ?? 0;
@@ -1163,7 +1174,7 @@ export function useConnections() {
           const refresh = (stale || !!record) && !prompt && !opts?.reselected;
           const opened = await openBluetooth(id, cached, conn.deviceId, refresh, fallback);
           if (!opened || userDisconnects.has(id)) return false;
-          if (recovery) recovery.outOfRange = false;
+          if (recovery) recovery.rangeMisses = 0;
           record?.("gatt-ready");
           const { device: bleDevice, transport } = opened;
           staleBluetooth.delete(id);
@@ -1245,7 +1256,8 @@ export function useConnections() {
           conn.transport !== "native" &&
           /no longer in range|out of range/i.test(String(err));
         const recovery = bleWindows.get(id);
-        if (outOfRange && recovery?.record) recovery.outOfRange = true;
+        if (recovery?.record)
+          recovery.rangeMisses = outOfRange ? (recovery.rangeMisses ?? 0) + 1 : 0;
         recovery?.record?.(
           outOfRange
             ? "out-of-range"
@@ -1255,6 +1267,29 @@ export function useConnections() {
         );
         if (outOfRange || String(err).includes("Bluetooth connection timeout"))
           staleBluetooth.add(id);
+        // With neither discovery API the browser can only reuse the same
+        // cached peripheral. Allow a full boot plus two post-boot attempts.
+        // Never shorten the GATT/configuration deadline for a slow response.
+        if (
+          recovery?.record &&
+          recovery.retryAt &&
+          recovery.cachedOnly &&
+          (recovery.rangeMisses ?? 0) >= 3 &&
+          Date.now() >= recovery.retryAt + 8000 &&
+          typeof navigator.bluetooth?.requestDevice === "function" &&
+          !bluetoothPickers.has(id)
+        ) {
+          recovery.record("choice-required");
+          resetConnectionReconnect(id);
+          transports.delete(id);
+          updateSavedConnection(id, {
+            status: "error",
+            error: "Select the same Bluetooth radio to continue Discovery.",
+            expectedReconnectUntil: undefined,
+            expectedReconnectReason: undefined,
+          });
+          return false;
+        }
         const isExpectedReconnect = isExpectedReconnectActive(conn);
         const message =
           opts?.background && isExpectedReconnect

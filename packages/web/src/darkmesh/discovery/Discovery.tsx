@@ -10,7 +10,7 @@ import { rank, type Result } from "./collect";
 import {
   cancel,
   historyKey,
-  lacksBluetoothWatch,
+  bluetoothWatchSupport,
   expectedTx,
   matches,
   options,
@@ -371,6 +371,7 @@ export default function Discovery() {
     setChosen([]);
   }, [self]);
   const writing = chosen.length > 0;
+  const watch = bluetoothWatchSupport(d.connection);
   const sessions =
     latest?.self === self && saved[0]?.start !== latest.start ? [latest, ...saved] : saved;
   const lora = d.config.lora;
@@ -455,11 +456,16 @@ export default function Discovery() {
               </label>
             ))}
           </fieldset>
-          {writing && lacksBluetoothWatch(d.connection) && (
+          {writing && watch && (
+            <p className="text-sm">
+              {it ? "Ricerca annunci BLE disponibile" : "BLE advertisement monitoring available"}
+            </p>
+          )}
+          {writing && watch === false && (
             <p className="text-amber-700 dark:text-amber-300">
               {it
-                ? "Questo browser non può rilevare gli annunci Bluetooth della radio. Se il riaggancio automatico fallisce dopo il riavvio, usa «Ricollega e continua» senza ricaricare la pagina."
-                : "This browser cannot watch the radio’s Bluetooth advertisements. If automatic reconnection fails after a reboot, choose “Reconnect and continue” without reloading."}
+                ? "Il browser non rileva gli annunci BLE. Dopo ogni riavvio potrebbe essere necessario riselezionare la stessa radio con «Ricollega e continua». Lascia aperta la pagina."
+                : "This browser cannot watch BLE advertisements. You may need to select the same radio with “Reconnect and continue” after each restart. Keep this page open."}
             </p>
           )}
           {writing && custom && primary?.settings && (
