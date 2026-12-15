@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "@tanstack/react-router";
 import { useConnections } from "@app/pages/Connections/useConnections";
-import { CONNECTION_RECONNECT_TIMEOUT_MS } from "@core/constants/connection";
+import { DISCOVERY_RECONNECT_MS } from "@core/constants/connection";
 import { Protobuf } from "@meshtastic/core";
 import { useDevice, useNodeDB, type Device } from "@core/stores";
 import { Button } from "@components/UI/Button";
@@ -226,8 +226,8 @@ export function ScanProgress() {
               ? "Ripristino in corso"
               : "Restoring"
             : it
-              ? "Cambio preset e riconnessione"
-              : "Switching preset and reconnecting"}
+              ? "Riconnessione e verifica del preset"
+              : "Reconnecting and verifying preset"}
       </p>
       {waiting && (
         <>
@@ -235,9 +235,7 @@ export function ScanProgress() {
             !{waiting.self.toString(16)} ·{" "}
             {it ? "Attendo i dati della radio" : "Waiting for radio settings"} · {left} s
           </p>
-          {left <= CONNECTION_RECONNECT_TIMEOUT_MS / 1000 - 10 && (
-            <BluetoothRetry id={waiting.id} it={it} />
-          )}
+          {left <= DISCOVERY_RECONNECT_MS / 1000 - 10 && <BluetoothRetry id={waiting.id} it={it} />}
         </>
       )}
       {stopping && phase === "tune" && (
@@ -294,7 +292,7 @@ export default function Discovery() {
     setSaved(history(self));
     authorize(undefined);
   }, [self, latest]);
-  const needsRestore = pending(self);
+  const needsRestore = phase === "idle" && pending(self);
   const paused = needsRestore && phase === "idle" ? resumable(d)?.plan : undefined;
   const blocker = scanBlocker(d);
   const available = !blocker;

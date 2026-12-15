@@ -48,7 +48,7 @@ export class TransportWebBluetooth implements Types.Transport {
 
   private lastStatus: Types.DeviceStatusEnum = Types.DeviceStatusEnum.DeviceDisconnected;
 
-  private closingByUser = false;
+  private retired = false;
   private reading = false;
   private readQueued = false;
   private readRetryTimer?: ReturnType<typeof setTimeout>;
@@ -69,12 +69,10 @@ export class TransportWebBluetooth implements Types.Transport {
   static ServiceUuid = "6ba1b218-15a8-461f-9fa8-5dcae273eafd";
 
   private onGattDisconnected = () => {
-    if (this.closingByUser) {
+    if (this.retired) {
       return;
     }
-    this.clearReadRetry();
-    this.clearLogNotificationTimer();
-    this.emitStatus(Types.DeviceStatusEnum.DeviceDisconnected, "gatt-disconnected");
+    this.retire("gatt-disconnected");
   };
   private onFromNumChanged = () => {
     this.readFromRadio();
@@ -104,8 +102,11 @@ export class TransportWebBluetooth implements Types.Transport {
   /**
    * Creates a transport from an existing, user-provided {@link BluetoothDevice}.
    */
-  public static async createFromDevice(device: BluetoothDevice): Promise<TransportWebBluetooth> {
-    return await TransportWebBluetooth.prepareConnection(device);
+  public static async createFromDevice(
+    device: BluetoothDevice,
+    signal?: AbortSignal,
+  ): Promise<TransportWebBluetooth> {
+    return await TransportWebBluetooth.prepareConnection(device, signal);
   }
 
   /**
@@ -114,8 +115,13 @@ export class TransportWebBluetooth implements Types.Transport {
    *
    * @throws if required services or characteristics are missing.
    */
-  public static async prepareConnection(device: BluetoothDevice): Promise<TransportWebBluetooth> {
+  public static async prepareConnection(
+    device: BluetoothDevice,
+    signal?: AbortSignal,
+  ): Promise<TransportWebBluetooth> {
+    signal?.throwIfAborted();
     const gattServer = await device.gatt?.connect();
+    signal?.throwIfAborted();
     if (!gattServer) {
       throw new Error("Failed to connect to GATT server");
     }
@@ -123,17 +129,22 @@ export class TransportWebBluetooth implements Types.Transport {
       await delay(ANDROID_GATT_CONNECT_SETTLE_MS);
     }
 
+    signal?.throwIfAborted();
     const service = await gattServer.getPrimaryService(TransportWebBluetooth.ServiceUuid);
+    signal?.throwIfAborted();
     const toRadioCharacteristic = await service.getCharacteristic(
       TransportWebBluetooth.ToRadioUuid,
     );
+    signal?.throwIfAborted();
     const fromRadioCharacteristic = await service.getCharacteristic(
       TransportWebBluetooth.FromRadioUuid,
     );
+    signal?.throwIfAborted();
     const fromNumCharacteristic = await service.getCharacteristic(
       TransportWebBluetooth.FromNumUuid,
     );
 
+    signal?.throwIfAborted();
     if (!toRadioCharacteristic || !fromRadioCharacteristic || !fromNumCharacteristic) {
       throw new Error("Failed to find required characteristics");
     }
@@ -190,6 +201,7 @@ export class TransportWebBluetooth implements Types.Transport {
           if (!isAndroidBluetoothHost()) {
             await this.startLogNotifications();
           }
+          if (this.retired) return;
           this.emitStatus(Types.DeviceStatusEnum.DeviceConnected);
           // prime once in case data already queued
           this.readFromRadio();
@@ -238,45 +250,31 @@ export class TransportWebBluetooth implements Types.Transport {
    * Closes the GATT connection and emits `DeviceDisconnected("user")`.
    */
   async disconnect(): Promise<void> {
-    try {
-      this.closingByUser = true;
-      this.clearReadRetry();
-      this.clearLogNotificationTimer();
-      this.emitStatus(Types.DeviceStatusEnum.DeviceDisconnected, "user");
-      try {
-        if (this.gattServer.connected) {
-          await this.runGattOperation(async () => {
-            await this.fromNumCharacteristic.stopNotifications?.();
-          });
-        }
-      } catch {}
-      this.fromNumCharacteristic.removeEventListener(
-        "characteristicvaluechanged",
-        this.onFromNumChanged,
-      );
-      try {
-        if (this.gattServer.connected) {
-          await this.runGattOperation(async () => {
-            await this.logRadioCharacteristic?.stopNotifications?.();
-          });
-        }
-      } catch {}
-      this.logRadioCharacteristic?.removeEventListener(
-        "characteristicvaluechanged",
-        this.onLogRadioChanged,
-      );
-      this.gattServer.device.removeEventListener("gattserverdisconnected", this.onGattDisconnected);
+    if (this.retired) return;
+    this.retire("user");
+    // Never queue teardown behind a GATT operation that may never settle.
+    // Once disconnected the server invalidates all notification subscriptions.
+    if (this.gattServer.connected) this.gattServer.disconnect();
+  }
 
-      if (this.gattServer.connected) {
-        this.gattServer.disconnect();
-      }
-    } finally {
-      this.closingByUser = false;
-    }
+  private retire(reason: string) {
+    this.retired = true;
+    this.clearReadRetry();
+    this.clearLogNotificationTimer();
+    this.gattServer.device.removeEventListener("gattserverdisconnected", this.onGattDisconnected);
+    this.fromNumCharacteristic.removeEventListener(
+      "characteristicvaluechanged",
+      this.onFromNumChanged,
+    );
+    this.logRadioCharacteristic?.removeEventListener(
+      "characteristicvaluechanged",
+      this.onLogRadioChanged,
+    );
+    this.emitStatus(Types.DeviceStatusEnum.DeviceDisconnected, reason);
   }
 
   private async startLogNotifications(): Promise<void> {
-    if (!this.gattServer.connected || this.closingByUser) {
+    if (!this.gattServer.connected || this.retired) {
       return;
     }
 
@@ -294,7 +292,7 @@ export class TransportWebBluetooth implements Types.Transport {
         ),
       ));
 
-    if (!this.logRadioCharacteristic) {
+    if (this.retired || !this.logRadioCharacteristic) {
       return;
     }
 
@@ -329,8 +327,14 @@ export class TransportWebBluetooth implements Types.Transport {
     void (async () => {
       try {
         let hasMoreData = true;
-        while (hasMoreData && this.gattServer.connected && this.fromRadioCharacteristic) {
+        while (
+          !this.retired &&
+          hasMoreData &&
+          this.gattServer.connected &&
+          this.fromRadioCharacteristic
+        ) {
           const value = await this.runGattOperation(() => this.fromRadioCharacteristic.readValue());
+          if (this.retired) return;
           this.consecutiveReadErrors = 0;
           if (value.byteLength === 0) {
             hasMoreData = false;
@@ -342,7 +346,7 @@ export class TransportWebBluetooth implements Types.Transport {
           });
         }
       } catch {
-        if (!this.closingByUser) {
+        if (!this.retired) {
           if (!this.gattServer.connected) {
             this.clearReadRetry();
             this.emitStatus(Types.DeviceStatusEnum.DeviceDisconnected, "read-error");
@@ -355,7 +359,7 @@ export class TransportWebBluetooth implements Types.Transport {
           if (retryDelay !== undefined) {
             this.readRetryTimer = setTimeout(() => {
               this.readRetryTimer = undefined;
-              if (!this.closingByUser && this.gattServer.connected) {
+              if (!this.retired && this.gattServer.connected) {
                 this.readFromRadio();
               }
             }, retryDelay);
@@ -375,13 +379,13 @@ export class TransportWebBluetooth implements Types.Transport {
   }
 
   private scheduleLogNotifications(): void {
-    if (this.logNotificationTimer || this.closingByUser || !this.gattServer.connected) {
+    if (this.logNotificationTimer || this.retired || !this.gattServer.connected) {
       return;
     }
 
     this.logNotificationTimer = setTimeout(() => {
       this.logNotificationTimer = undefined;
-      if (!this.closingByUser && this.gattServer.connected) {
+      if (!this.retired && this.gattServer.connected) {
         void this.startLogNotifications();
       }
     }, ANDROID_LOG_NOTIFICATION_DELAY_MS);
@@ -420,6 +424,7 @@ export class TransportWebBluetooth implements Types.Transport {
 
   private async runGattOperation<T>(operation: () => Promise<T | undefined>): Promise<T> {
     const run = this.gattOperationQueue.then(async () => {
+      if (this.retired) throw new Error("Bluetooth transport closed");
       try {
         return await operation();
       } finally {

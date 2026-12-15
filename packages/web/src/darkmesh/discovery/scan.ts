@@ -1,5 +1,5 @@
-import { CONNECTION_RECONNECT_TIMEOUT_MS } from "@core/constants/connection";
-import { create } from "@bufbuild/protobuf";
+import { DISCOVERY_RECONNECT_MS } from "@core/constants/connection";
+import { clone, create, toBinary, fromBinary, equals } from "@bufbuild/protobuf";
 import { useAppStore, useDeviceStore, type Device } from "@core/stores";
 import {
   markExpectedDeviceReconnect,
@@ -46,7 +46,15 @@ export function cancel() {
 }
 const key = (id: number) => "darkmesh.discovery.restore." + id;
 export const historyKey = (id: number) => "darkmesh.discovery.history." + id;
-type Home = Pick<LoRa, "modemPreset" | "txEnabled" | "channelNum" | "region">;
+type Home = Pick<LoRa, "modemPreset" | "txEnabled" | "channelNum" | "region"> & {
+  snapshot?: number[];
+};
+const schema = Protobuf.Config.Config_LoRaConfigSchema;
+function settings(base: LoRa, goal: Home) {
+  const { snapshot, ...fields } = goal;
+  const config = snapshot ? fromBinary(schema, Uint8Array.from(snapshot)) : clone(schema, base);
+  return Object.assign(config, fields);
+}
 export function pending(id: number) {
   try {
     return localStorage.getItem(key(id)) !== null;
@@ -58,7 +66,10 @@ export function pending(id: number) {
 // transport to have actually delivered the identity, CH0 and radio config.
 type Link = NonNullable<Device["connection"]>;
 const snapshots = new WeakMap<Link, { self?: number; primary?: boolean; lora?: boolean }>();
-export function observeRadio(link: Link) {
+type ReconnectHandler = (until: number, reboot: boolean) => void | (() => void);
+const handlers = new WeakMap<Link, ReconnectHandler>();
+export function observeRadio(link: Link, reconnect?: ReconnectHandler) {
+  if (reconnect) handlers.set(link, reconnect);
   const snapshot: { self?: number; primary?: boolean; lora?: boolean } = {};
   snapshots.set(link, snapshot);
   link.events.onMyNodeInfo.subscribe((info) => {
@@ -99,8 +110,15 @@ export function scanBlocker(d: Device) {
 export function ready(d: Device) {
   return !scanBlocker(d);
 }
-function profile({ modemPreset, txEnabled, channelNum, region }: LoRa): Home {
-  return { modemPreset, txEnabled, channelNum, region };
+function profile(lora: LoRa): Home {
+  const { modemPreset, txEnabled, channelNum, region } = lora;
+  return {
+    modemPreset,
+    txEnabled,
+    channelNum,
+    region,
+    snapshot: Array.from(toBinary(schema, lora)),
+  };
 }
 export function matches(lora: LoRa, goal: Home) {
   return (
@@ -123,9 +141,11 @@ async function tune(self: number, id: number, goal: Home) {
   if (before && unverified.has(before.link)) throw Error("Reconnect required");
   if (!before || !ready(before.device) || before.lora.region !== goal.region)
     throw Error("LoRa / CH0");
-  if (matches(before.lora, goal)) return;
+  const value = settings(before.lora, goal);
+  const restored = useScan.getState().phase === "restore";
+  if (matches(before.lora, goal) && (!restored || equals(schema, before.lora, value))) return;
   unverified.add(before.link);
-  const value = create(Protobuf.Config.Config_LoRaConfigSchema, { ...before.lora, ...goal });
+
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     await Promise.race([
@@ -140,27 +160,31 @@ async function tune(self: number, id: number, goal: Home) {
     clearTimeout(timer);
   }
   if (current(self, id)?.link !== before.link) throw Error("Radio disconnected");
-  markExpectedDeviceReconnect(id, 0, CONNECTION_RECONNECT_TIMEOUT_MS);
+  markExpectedDeviceReconnect(id, 0, DISCOVERY_RECONNECT_MS);
+  const deadline = Date.now() + DISCOVERY_RECONNECT_MS;
+  const cleanup = handlers.get(before.link)?.(deadline, true);
   let failure: unknown;
   void before.link.commitEditSettings().catch((e) => {
     if (!isExpectedRebootDisconnectError(e)) failure = e;
   });
   // Require a freshly configured connection, not a local optimistic config update.
-  const deadline = Date.now() + CONNECTION_RECONNECT_TIMEOUT_MS;
-  publish({ waiting: { self, id }, left: CONNECTION_RECONNECT_TIMEOUT_MS / 1000 });
+
+  publish({ waiting: { self, id }, left: DISCOVERY_RECONNECT_MS / 1000 });
   try {
     while (Date.now() < deadline) {
       await sleep(500);
       if (failure) throw failure;
       const after = current(self, id);
       if (after && after.link !== before.link && ready(after.device)) {
-        if (!matches(after.lora, goal)) throw Error("LoRa readback");
+        if (!matches(after.lora, goal) || (restored && !equals(schema, after.lora, value)))
+          throw Error("LoRa readback");
         return;
       }
       publish({ left: Math.max(0, Math.ceil((deadline - Date.now()) / 1000)) });
     }
     throw Error("Reconnect timeout");
   } finally {
+    cleanup?.();
     publish({ waiting: undefined, left: 0 });
   }
 }
@@ -201,7 +225,19 @@ function readBackup(lora: LoRa, self: number) {
     saved.region !== lora.region
   )
     throw Error("Backup");
-  return { original: profile({ ...lora, ...saved }), plan: saved.plan };
+  const { modemPreset, channelNum, region, txEnabled, snapshot } = saved;
+  if (snapshot !== undefined) {
+    if (
+      !Array.isArray(snapshot) ||
+      !snapshot.length ||
+      snapshot.length > 8192 ||
+      !snapshot.every((byte) => Number.isInteger(byte) && byte >= 0 && byte <= 255)
+    )
+      throw Error("Backup");
+    const config = fromBinary(schema, Uint8Array.from(snapshot));
+    if (!matches(config, saved)) throw Error("Backup");
+  }
+  return { original: { modemPreset, channelNum, region, txEnabled, snapshot }, plan: saved.plan };
 }
 
 function validPlan(targets: number[], seconds: number) {
@@ -341,22 +377,60 @@ export async function scan(
       if (home)
         await tune(self, id, { ...home, modemPreset: preset, channelNum: 0, txEnabled: false });
       if (stop) break;
-      const radio = current(self, id);
+      let radio = current(self, id);
       if (!radio) throw Error("Radio offline");
       const data = collector(self, !!home);
-      const started = Date.now();
+      const temporary = home && { ...home, modemPreset: preset, channelNum: 0, txEnabled: false };
+      let elapsedMs = 0;
+      let since = Date.now();
       let complete = false;
-      const unsubscribe = radio.link.events.onMeshPacket.subscribe(data.receive);
+      let unsubscribe = radio.link.events.onMeshPacket.subscribe(data.receive);
       try {
         while (!stop) {
           const active = current(self, id);
+          if (active?.link !== radio.link) {
+            unsubscribe();
+            unsubscribe = () => {};
+            if (!temporary) throw Error("Radio / preset");
+            // Keep the collector, but do not count offline seconds or subscribe
+            // to a new transport until the node and RX-only profile are verified.
+            const deadline = Date.now() + DISCOVERY_RECONNECT_MS;
+            const cleanup = active ? undefined : handlers.get(radio.link)?.(deadline, false);
+            if (!active) markExpectedDeviceReconnect(id, 0, DISCOVERY_RECONNECT_MS);
+            try {
+              while (true) {
+                const next = current(self, id);
+                if (next && ready(next.device)) {
+                  if (!matches(next.lora, temporary)) throw Error("LoRa readback");
+                  radio = next;
+                  unsubscribe = radio.link.events.onMeshPacket.subscribe(data.receive);
+                  since = Date.now();
+                  break;
+                }
+                if (Date.now() >= deadline) throw Error("Reconnect timeout");
+                publish({
+                  phase: "tune",
+                  waiting: { id, self },
+                  left: Math.ceil((deadline - Date.now()) / 1000),
+                  live: undefined,
+                });
+                await sleep(500);
+              }
+            } finally {
+              cleanup?.();
+              publish({ waiting: undefined });
+            }
+            continue;
+          }
           if (
-            active?.link !== radio.link ||
             active.lora.modemPreset !== preset ||
-            active.lora.channelNum !== radio.lora.channelNum
+            active.lora.channelNum !== radio.lora.channelNum ||
+            (temporary && !matches(active.lora, temporary))
           )
             throw Error("Radio / preset");
-          const elapsed = Math.floor((Date.now() - started) / 1000);
+          elapsedMs += Math.max(0, Date.now() - since);
+          since = Date.now();
+          const elapsed = Math.floor(elapsedMs / 1000);
           if (elapsed >= seconds) {
             complete = true;
             break;
@@ -366,7 +440,7 @@ export async function scan(
         }
       } finally {
         unsubscribe();
-        session.results.push(data.result(label, Math.floor((Date.now() - started) / 1000)));
+        session.results.push(data.result(label, Math.min(seconds, Math.floor(elapsedMs / 1000))));
         if (home && complete && saveSession({ ...session, stopped: true })) {
           const next = index + 1;
           localStorage.setItem(

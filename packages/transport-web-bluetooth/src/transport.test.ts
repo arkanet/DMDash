@@ -26,7 +26,7 @@ function stubWebBluetooth() {
   let lastWritten: Uint8Array | undefined;
   let isConnected = true;
   let failReadCount = 0;
-  let logValue = new DataView(new ArrayBuffer(0));
+  let logValue: DataView = new DataView(new ArrayBuffer(0));
 
   // fromRadioCharacteristic: read bytes from queue, one buffer per read
   const fromRadioCharacteristic: BluetoothRemoteGATTCharacteristic = {
@@ -364,4 +364,24 @@ describe("TransportWebBluetooth (contract)", () => {
       vi.unstubAllGlobals();
     }
   });
+});
+
+it("does not discover stale services if a canceled GATT connection eventually resolves", async () => {
+  const controller = new AbortController();
+  const lookup = vi.fn();
+  const server = { getPrimaryService: lookup } as unknown as BluetoothRemoteGATTServer;
+  let finish!: (value: BluetoothRemoteGATTServer) => void;
+  const device = {
+    gatt: {
+      connect: () =>
+        new Promise<BluetoothRemoteGATTServer>((resolve) => {
+          finish = resolve;
+        }),
+    },
+  } as unknown as BluetoothDevice;
+  const opening = TransportWebBluetooth.createFromDevice(device, controller.signal);
+  controller.abort();
+  finish(server);
+  await expect(opening).rejects.toMatchObject({ name: "AbortError" });
+  expect(lookup).not.toHaveBeenCalled();
 });

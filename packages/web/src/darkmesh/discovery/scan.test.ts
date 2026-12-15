@@ -237,11 +237,11 @@ it("keeps all four 60s windows after a slow reboot and checkpoints completed pre
         connectionPhase: "configured",
         config: { ...d.config, lora: writes[0] },
       };
-    }, 72000);
+    }, 52000);
     return 1;
   });
   const task = scan(d, targets, 60);
-  await vi.advanceTimersByTimeAsync(66000);
+  await vi.advanceTimersByTimeAsync(46000);
   expect(useScan.getState()).toMatchObject({
     phase: "tune",
     step: "1/4",
@@ -249,7 +249,7 @@ it("keeps all four 60s windows after a slow reboot and checkpoints completed pre
   });
   expect(useDeviceStore.getState().updateSavedConnection).toHaveBeenCalledWith(
     7,
-    expect.objectContaining({ expectedReconnectUntil: Date.now() + 114000 }),
+    expect.objectContaining({ expectedReconnectUntil: Date.now() + 14000 }),
   );
   await vi.advanceTimersByTimeAsync(70000);
   const history = () => JSON.parse(localStorage.getItem(historyKey(42))!);
@@ -356,7 +356,7 @@ it("repeats only the incomplete listen window after a disconnect during receptio
   const first = scan(d, [Preset.LONG_FAST, Preset.SHORT_SLOW], 30);
   await vi.advanceTimersByTimeAsync(35000);
   d = { ...d, connectionPhase: "disconnected" };
-  await vi.advanceTimersByTimeAsync(1000);
+  await vi.advanceTimersByTimeAsync(62000);
   await first;
   d = { ...d, connectionPhase: "configured", connection: link() };
   const saved = resumable(d)!;
@@ -407,4 +407,37 @@ it("refuses stale, malformed, missing or different-radio plans and permits expli
   await restore;
   expect(writes).toMatchObject([home]);
   expect(pending(42)).toBe(false);
+});
+
+it("pauses the dwell clock during a link drop and restores the entire saved radio config", async () => {
+  const task = scan(d, [Preset.SHORT_FAST], 30);
+  await vi.advanceTimersByTimeAsync(11000);
+  d = { ...d, connectionPhase: "disconnected" };
+  await vi.advanceTimersByTimeAsync(20000);
+  expect(useScan.getState().waiting?.id).toBe(7);
+  d = {
+    ...d,
+    connectionPhase: "configured",
+    connection: link(),
+    config: { ...d.config, lora: { ...d.config.lora!, hopLimit: 1 } },
+  };
+  await vi.advanceTimersByTimeAsync(17000);
+  expect(useScan.getState().phase).toBe("listen");
+  expect(writes).toHaveLength(1);
+  await vi.advanceTimersByTimeAsync(6000);
+  await task;
+  expect(writes.at(-1)).toMatchObject({ hopLimit: 4, channelNum: 8, txEnabled: true });
+  expect(useScan.getState().latest?.results[0]?.seconds).toBe(30);
+  expect(pending(42)).toBe(false);
+});
+
+it("halts before another preset if the temporary TX flag changes", async () => {
+  const task = scan(d, [Preset.SHORT_FAST, Preset.MEDIUM_FAST], 30);
+  await vi.advanceTimersByTimeAsync(3000);
+  d = { ...d, config: { ...d.config, lora: { ...d.config.lora!, txEnabled: true } } };
+  await vi.advanceTimersByTimeAsync(2000);
+  await task;
+  expect(useScan.getState().error).toContain("Radio / preset");
+  expect(writes.map((l) => l.modemPreset)).toEqual([Preset.SHORT_FAST, Preset.LONG_FAST]);
+  expect(useScan.getState().latest?.stopped).toBe(true);
 });
