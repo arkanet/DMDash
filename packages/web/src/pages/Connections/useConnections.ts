@@ -1,3 +1,4 @@
+import { CONNECTION_RECONNECT_TIMEOUT_MS } from "@core/constants/connection";
 import { observeRadio } from "@app/darkmesh/discovery/scan";
 import type {
   Connection,
@@ -45,7 +46,6 @@ const CONFIG_HEARTBEAT_INTERVAL_MS = 5000; // 5s during configuration
 const CONNECTION_RECONNECT_INITIAL_DELAY_MS = 2500;
 const CONNECTION_RECONNECT_MAX_DELAY_MS = 15_000;
 const CONNECTION_RECONNECT_JITTER_MS = 750;
-const CONNECTION_RECONNECT_TIMEOUT_MS = 3 * 60 * 1000;
 const BLUETOOTH_RECONNECT_MESSAGE = "Bluetooth connection dropped. Reconnecting automatically.";
 const EXPECTED_RECONNECT_MESSAGE = "Device reboot in progress. Reconnecting automatically.";
 const CONNECTION_LOST_MESSAGE = "Connection lost.";
@@ -301,6 +301,7 @@ export function useConnections() {
 
   const markConnectionLost = useCallback(
     (id: ConnectionId, error = BLUETOOTH_RECONNECT_MESSAGE) => {
+      removeBluetoothDisconnectListener(id);
       stopConnectionTasks(id);
       const state = useDeviceStore.getState();
       const conn = state.getSavedConnections().find((c) => c.id === id);
@@ -336,6 +337,8 @@ export function useConnections() {
       startConnectionReconnectWindow(id);
 
       const queueReconnect = () => {
+        // Both connect() and its caller can request a retry for the same failure.
+        if (connectionReconnectTimers.has(id) || userDisconnects.has(id)) return;
         const reconnectDelay = getNextConnectionReconnectDelay(id);
         const timer = setTimeout(() => {
           connectionReconnectTimers.delete(id);
@@ -435,7 +438,15 @@ export function useConnections() {
         currentConnection?.status === "configured" ||
         linkedDevice?.connectionPhase === "configured";
 
-      if (!currentConnection || !hasConfiguredRuntime || !shouldAutoReconnect(currentConnection)) {
+      // A second disconnect may arrive during the new GATT handshake, before
+      // configComplete. Keep the retry window open across that failure.
+      if (
+        !currentConnection ||
+        (!hasConfiguredRuntime &&
+          currentConnection.status !== "reconnecting" &&
+          !isExpectedReconnectActive(currentConnection)) ||
+        !shouldAutoReconnect(currentConnection)
+      ) {
         updateSavedConnection(id, {
           status: "error",
           error: CONNECTION_LOST_MESSAGE,
@@ -491,6 +502,9 @@ export function useConnections() {
 
         return { currentConnection, currentDevice };
       };
+      let retired = false;
+      const isCurrent = () =>
+        !retired && useDeviceStore.getState().getDevice(linkedDeviceId)?.connection === meshDevice;
       const isCurrentRuntimeConfigured = () => {
         const { currentConnection, currentDevice } = getCurrentRuntimeState();
 
@@ -509,7 +523,7 @@ export function useConnections() {
           .getSavedConnections()
           .find((connection) => connection.id === id);
 
-        if (!currentConnection || userDisconnects.has(id)) {
+        if (!currentConnection || userDisconnects.has(id) || !isCurrent()) {
           return;
         }
 
@@ -539,7 +553,7 @@ export function useConnections() {
           .getSavedConnections()
           .find((connection) => connection.id === id);
 
-        if (!currentConnection || userDisconnects.has(id)) {
+        if (!currentConnection || userDisconnects.has(id) || !isCurrent()) {
           return;
         }
 
@@ -563,7 +577,7 @@ export function useConnections() {
       setSelectedDevice(deviceId);
       device.addConnection(meshDevice); // This stores meshDevice in Device.connection
       observeRadio(meshDevice);
-      subscribeAll(device, meshDevice, messageStore, nodeDB);
+      subscribeAll(device, meshDevice, messageStore, nodeDB, isCurrent);
 
       // Store transport locally for cleanup (BT/Serial only)
       const transportHandle = btDevice ?? serialPort;
@@ -578,9 +592,33 @@ export function useConnections() {
       device.setConnectionPhase("configuring");
       updateStatus(id, isReconnectAttempt ? "reconnecting" : "configuring");
 
+      // A connected GATT server can stop sending data partway through
+      // configuration. Retire that transport and retry within the same window.
+      let configTimer: ReturnType<typeof setTimeout> | undefined;
+      if (autoReconnectDuringSetup && btDevice && isExpectedReconnectActive(conn)) {
+        configTimer = setTimeout(() => {
+          if (!isCurrent() || isCurrentRuntimeConfigured() || userDisconnects.has(id)) return;
+          markConnectionLost(id, EXPECTED_RECONNECT_MESSAGE);
+          scheduleConnectionReconnect(id);
+        }, 45000);
+      }
+
       // Listen for config complete event (with nonce/ID)
       const unsubConfigComplete = meshDevice.events.onConfigComplete.subscribe(
         (configCompleteId) => {
+          if (!isCurrent()) return;
+          clearTimeout(configTimer);
+          if (btDevice && conn?.type === "bluetooth") {
+            const previous = conn.deviceName;
+            const name = btDevice.name || previous;
+            const automaticName =
+              !conn.name || conn.name === previous || conn.name === "BT: " + previous;
+            updateSavedConnection(id, {
+              deviceId: btDevice.id,
+              deviceName: name,
+              ...(automaticName && name ? { name: "BT: " + name } : {}),
+            });
+          }
           console.log(`[useConnections] Configuration complete with ID: ${configCompleteId}`);
           device.setConnectionPhase("configured");
           updateStatus(id, "configured");
@@ -603,6 +641,8 @@ export function useConnections() {
         }
       });
       connectionSubscriptions.set(id, () => {
+        retired = true;
+        clearTimeout(configTimer);
         unsubConfigComplete();
         unsubDeviceStatus();
       });
@@ -613,6 +653,7 @@ export function useConnections() {
           .getSavedConnections()
           .find((connection) => connection.id === id);
         if (
+          !isCurrent() ||
           !currentConnection ||
           (currentConnection.status !== "configuring" &&
             currentConnection.status !== "reconnecting")
@@ -625,7 +666,7 @@ export function useConnections() {
         meshDevice
           .configure()
           .then(() => {
-            if (userDisconnects.has(id) || isCurrentRuntimeConfigured()) {
+            if (!isCurrent() || userDisconnects.has(id) || isCurrentRuntimeConfigured()) {
               console.log(
                 "[useConnections] Configuration request settled after config complete; keeping maintenance heartbeat",
               );
@@ -639,7 +680,7 @@ export function useConnections() {
             meshDevice
               .heartbeat()
               .then(() => {
-                if (userDisconnects.has(id) || isCurrentRuntimeConfigured()) {
+                if (!isCurrent() || userDisconnects.has(id) || isCurrentRuntimeConfigured()) {
                   return;
                 }
 
@@ -661,6 +702,7 @@ export function useConnections() {
               });
           })
           .catch((error) => {
+            if (!isCurrent()) return;
             const currentConnection = useDeviceStore
               .getState()
               .getSavedConnections()
@@ -954,6 +996,46 @@ export function useConnections() {
   );
   connectRef.current = connect;
 
+  // Only a user gesture can reopen Chrome's chooser. Never silently replace
+  // the Bluetooth device underneath an in-progress preset change.
+  const reselectBluetooth = async (id: ConnectionId) => {
+    const current = () =>
+      useDeviceStore
+        .getState()
+        .getSavedConnections()
+        .find((c) => c.id === id);
+    const before = current();
+    if (before?.type !== "bluetooth" || !before.deviceId || before.transport === "native")
+      return false;
+    const selected = await navigator.bluetooth.requestDevice({
+      filters: [{ services: [TransportWebBluetooth.ServiceUuid] }],
+    });
+    if (selected.id !== before.deviceId) return false;
+    const conn = current();
+    if (
+      conn?.type !== "bluetooth" ||
+      conn.deviceId !== selected.id ||
+      userDisconnects.has(id) ||
+      !isExpectedReconnectActive(conn)
+    )
+      return false;
+    if (
+      backgroundReconnects.has(id) ||
+      conn.status === "configured" ||
+      (conn.meshDeviceId &&
+        useDeviceStore.getState().getDevice(conn.meshDeviceId)?.connectionPhase === "configuring")
+    )
+      return false;
+    clearConnectionReconnect(id);
+    transports.set(id, selected);
+    backgroundReconnects.add(id);
+    try {
+      return await connect(id, { background: true, reconnect: true });
+    } finally {
+      backgroundReconnects.delete(id);
+    }
+  };
+
   const disconnect = useCallback(
     async (id: ConnectionId) => {
       const conn = connections.find((c) => c.id === id);
@@ -1210,6 +1292,7 @@ export function useConnections() {
     connections,
     addConnection,
     addConnectionAndConnect,
+    reselectBluetooth,
     connect,
     disconnect,
     removeConnection,

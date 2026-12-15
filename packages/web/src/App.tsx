@@ -1,5 +1,5 @@
 import { useScan, pending, scan, ready } from "./darkmesh/discovery/scan";
-import { ScanProgress } from "./darkmesh/discovery/Discovery";
+import { RestoreNotice, ScanProgress } from "./darkmesh/discovery/Discovery";
 import { DeviceWrapper } from "@app/DeviceWrapper.tsx";
 import { PwaInstallBanner } from "@components/PwaInstallBanner.tsx";
 import { ThemeDocumentController } from "@components/ThemeDocumentController.tsx";
@@ -410,6 +410,7 @@ export function App() {
       ) : null}
       <DeviceWrapper deviceId={selectedDeviceId}>
         <div className="mobile-viewport-fill flex h-full min-h-0 w-full flex-col bg-background-primary text-text-primary">
+          {!scanning && device && hasUsableDevice && <RestoreNotice device={device} />}
           {!scanning && device?.myNodeNum && pending(device.myNodeNum) && hasUsableDevice ? (
             <div
               role="alert"

@@ -1,3 +1,4 @@
+import { CONNECTION_RECONNECT_TIMEOUT_MS } from "@core/constants/connection";
 import { create } from "@bufbuild/protobuf";
 import { useAppStore, useDeviceStore, type Device } from "@core/stores";
 import {
@@ -27,6 +28,10 @@ type State = {
   error: string;
   live?: Result;
   latest?: Session;
+  step?: string;
+  waiting?: { id: number; self: number };
+  stopping?: boolean;
+  restored?: Home & { self: number; manual: boolean };
 };
 export const useScan = store<State>(() => ({ phase: "idle", label: "", left: 0, error: "" }));
 const publish = useScan.setState;
@@ -37,6 +42,7 @@ const unverified = new WeakSet<NonNullable<Device["connection"]>>();
 let stop = false;
 export function cancel() {
   stop = true;
+  publish({ stopping: true });
 }
 const key = (id: number) => "darkmesh.discovery.restore." + id;
 export const historyKey = (id: number) => "darkmesh.discovery.history." + id;
@@ -96,9 +102,10 @@ export function ready(d: Device) {
 function profile({ modemPreset, txEnabled, channelNum, region }: LoRa): Home {
   return { modemPreset, txEnabled, channelNum, region };
 }
-function matches(lora: LoRa, goal: Home) {
+export function matches(lora: LoRa, goal: Home) {
   return (
     lora.usePreset &&
+    !lora.overrideFrequency &&
     lora.modemPreset === goal.modemPreset &&
     lora.channelNum === goal.channelNum &&
     lora.txEnabled === goal.txEnabled &&
@@ -133,28 +140,49 @@ async function tune(self: number, id: number, goal: Home) {
     clearTimeout(timer);
   }
   if (current(self, id)?.link !== before.link) throw Error("Radio disconnected");
-  markExpectedDeviceReconnect(id);
+  markExpectedDeviceReconnect(id, 0, CONNECTION_RECONNECT_TIMEOUT_MS);
   let failure: unknown;
   void before.link.commitEditSettings().catch((e) => {
     if (!isExpectedRebootDisconnectError(e)) failure = e;
   });
   // Require a freshly configured connection, not a local optimistic config update.
-  const deadline = Date.now() + 65000;
-  while (Date.now() < deadline) {
-    await sleep(500);
-    if (failure) throw failure;
-    const after = current(self, id);
-    if (!after || after.link === before.link) continue;
-    if (!ready(after.device)) continue;
-    if (!matches(after.lora, goal)) throw Error("LoRa readback");
-    return;
+  const deadline = Date.now() + CONNECTION_RECONNECT_TIMEOUT_MS;
+  publish({ waiting: { self, id }, left: CONNECTION_RECONNECT_TIMEOUT_MS / 1000 });
+  try {
+    while (Date.now() < deadline) {
+      await sleep(500);
+      if (failure) throw failure;
+      const after = current(self, id);
+      if (after && after.link !== before.link && ready(after.device)) {
+        if (!matches(after.lora, goal)) throw Error("LoRa readback");
+        return;
+      }
+      publish({ left: Math.max(0, Math.ceil((deadline - Date.now()) / 1000)) });
+    }
+    throw Error("Reconnect timeout");
+  } finally {
+    publish({ waiting: undefined, left: 0 });
   }
-  throw Error("Reconnect timeout");
 }
 
 export function usesCustomPrimary(d: Device) {
   const ch = d.channels.get(0)?.settings;
   return !ch || ch.name !== "" || ch.psk.length !== 1 || ch.psk[0] !== 1 || !!ch.$unknown?.length;
+}
+
+// Replace this run on every checkpoint so a refresh keeps completed presets.
+function saveSession(session: Session) {
+  try {
+    const key = historyKey(session.self);
+    const previous: Session[] = JSON.parse(localStorage.getItem(key) ?? "[]");
+    localStorage.setItem(
+      key,
+      JSON.stringify([session, ...previous.filter((s) => s.start !== session.start)].slice(0, 10)),
+    );
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export async function scan(
@@ -174,7 +202,15 @@ export async function scan(
   let home: Home | undefined;
   let error = "";
   stop = false;
-  publish({ phase: "tune", label: "", error: "", live: undefined });
+  publish({
+    phase: "tune",
+    label: "",
+    error: "",
+    live: undefined,
+    step: undefined,
+    restored: undefined,
+    stopping: false,
+  });
   window.addEventListener("beforeunload", protect);
   try {
     const start = current(self, id);
@@ -211,10 +247,16 @@ export async function scan(
       localStorage.setItem(key(self), JSON.stringify(original));
       home = original;
     }
-    for (const preset of targets.length ? targets : [start.lora.modemPreset]) {
+    const plan = targets.length ? targets : [start.lora.modemPreset];
+    for (const [index, preset] of plan.entries()) {
       if (stop) break;
       const label = !home && !start.lora.usePreset ? "Custom" : (Preset[preset] ?? String(preset));
-      publish({ phase: "tune", label, live: undefined });
+      publish({
+        phase: "tune",
+        label,
+        live: undefined,
+        step: targets.length ? `${index + 1}/${plan.length}` : undefined,
+      });
       if (home)
         await tune(self, id, { ...home, modemPreset: preset, channelNum: 0, txEnabled: false });
       if (stop) break;
@@ -240,29 +282,31 @@ export async function scan(
       } finally {
         unsubscribe();
         session.results.push(data.result(label, Math.floor((Date.now() - started) / 1000)));
+        if (home) saveSession({ ...session, stopped: true });
       }
     }
   } catch (e) {
     error = String(e);
   } finally {
     if (home) {
-      publish({ phase: "restore", label: Preset[home.modemPreset] ?? "", live: undefined });
+      publish({
+        phase: "restore",
+        step: undefined,
+        label: Preset[home.modemPreset] ?? "",
+        live: undefined,
+      });
       try {
         await tune(self, id, home);
         localStorage.removeItem(key(self));
+        publish({ restored: { self, ...home, manual: !!recover } });
       } catch (e) {
-        error = "Restore · " + String(e);
+        error = [error, "Restore · " + String(e)].filter(Boolean).join(" · ");
       }
     }
     window.removeEventListener("beforeunload", protect);
     session.stopped = stop || !!error;
     if (session.results.length) {
-      try {
-        const previous: Session[] = JSON.parse(localStorage.getItem(historyKey(self)) ?? "[]");
-        localStorage.setItem(historyKey(self), JSON.stringify([session, ...previous].slice(0, 10)));
-      } catch {
-        error += " · History unavailable";
-      }
+      if (!saveSession(session)) error += " · History unavailable";
       publish({ latest: session });
     }
     publish({ phase: "idle", error, live: undefined });

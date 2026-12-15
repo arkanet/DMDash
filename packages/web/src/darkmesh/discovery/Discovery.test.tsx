@@ -3,8 +3,8 @@ import { expect, it, vi } from "vitest";
 import { create } from "@bufbuild/protobuf";
 import { Protobuf } from "@meshtastic/core";
 import type { Device } from "@core/stores";
-import Discovery from "./Discovery";
-import { observeRadio, Preset } from "./scan";
+import Discovery, { RestoreNotice } from "./Discovery";
+import { observeRadio, Preset, useScan } from "./scan";
 
 let radio: Device;
 vi.mock("@core/stores", () => ({ useDevice: () => radio, useNodeDB: () => ({}) }));
@@ -56,4 +56,20 @@ it("lets users choose all seven presets before the radio is ready, and checks co
   fireEvent.click(screen.getByRole("checkbox", { name: "MEDIUM_FAST" }));
   expect(start).toBeDisabled();
   expect(link.setConfig).not.toHaveBeenCalled();
+  useScan.setState({
+    restored: {
+      self: 42,
+      modemPreset: Preset.MEDIUM_FAST,
+      region: 3,
+      channelNum: 1,
+      txEnabled: false,
+      manual: true,
+    },
+  });
+  rerender(<RestoreNotice device={radio} />);
+  expect(screen.getByRole("status")).toHaveTextContent(
+    /LoRa restore verified.*MEDIUM_FAST.*slot 1.*TX OFF.*Scan interrupted/,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+  expect(screen.queryByRole("status")).toBeNull();
 });

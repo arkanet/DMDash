@@ -11,10 +11,13 @@ export function isExpectedRebootDisconnectError(error: unknown): boolean {
   return EXPECTED_REBOOT_DISCONNECT_ERROR_PATTERN.test(message);
 }
 
-export function markExpectedDeviceReconnect(connectionId: ConnectionId, delayMs = 0): void {
+export function markExpectedDeviceReconnect(
+  connectionId: ConnectionId,
+  delayMs = 0,
+  timeoutMs = EXPECTED_DEVICE_RECONNECT_TIMEOUT_MS,
+): void {
   useDeviceStore.getState().updateSavedConnection(connectionId, {
-    expectedReconnectUntil:
-      Date.now() + Math.max(0, delayMs) + EXPECTED_DEVICE_RECONNECT_TIMEOUT_MS,
+    expectedReconnectUntil: Date.now() + Math.max(0, delayMs) + timeoutMs,
     expectedReconnectReason: "device-reboot",
   });
 }

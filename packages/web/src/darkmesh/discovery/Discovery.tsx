@@ -1,12 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "@tanstack/react-router";
-import { useDevice, useNodeDB } from "@core/stores";
+import { useConnections } from "@app/pages/Connections/useConnections";
+import { CONNECTION_RECONNECT_TIMEOUT_MS } from "@core/constants/connection";
+import { Protobuf } from "@meshtastic/core";
+import { useDevice, useNodeDB, type Device } from "@core/stores";
 import { Button } from "@components/UI/Button";
 import { rank, type Result } from "./collect";
 import {
   cancel,
   historyKey,
+  matches,
   options,
   pending,
   Preset,
@@ -67,8 +71,89 @@ function Summary({ result: r }: { result: Result }) {
   );
 }
 
+function BluetoothRetry({ id, it }: { id: number; it: boolean }) {
+  const { connections, reselectBluetooth } = useConnections();
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const conn = connections.find((c) => c.id === id);
+  if (
+    conn?.type !== "bluetooth" ||
+    conn.transport === "native" ||
+    !conn.deviceId ||
+    !navigator.bluetooth ||
+    conn.status === "configured"
+  )
+    return null;
+  return (
+    <div className="space-y-2">
+      <Button
+        disabled={busy}
+        onClick={async () => {
+          setBusy(true);
+          try {
+            setFailed(!(await reselectBluetooth(id)));
+          } catch {
+            setFailed(true);
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        {it ? "Riseleziona la radio Bluetooth" : "Reselect Bluetooth radio"}
+      </Button>
+      {failed && (
+        <p role="alert">
+          {it
+            ? "Seleziona la stessa radio. Se la riconnessione è in corso, attendi."
+            : "Select the same radio. If reconnection is in progress, wait."}
+        </p>
+      )}
+    </div>
+  );
+}
+
+export function RestoreNotice({ device }: { device: Device }) {
+  const restored = useScan((s) => s.restored);
+  const { i18n } = useTranslation();
+  const it = i18n.language.startsWith("it");
+  if (
+    !restored ||
+    restored.self !== device.myNodeNum ||
+    !device.config.lora ||
+    !matches(device.config.lora, restored) ||
+    scanBlocker(device) ||
+    pending(restored.self)
+  )
+    return null;
+  return (
+    <div
+      role="status"
+      className="flex flex-wrap items-center justify-center gap-3 bg-teal-100 px-4 py-2 text-sm text-black"
+    >
+      <span>
+        <b>{it ? "Ripristino LoRa verificato" : "LoRa restore verified"}</b> · !
+        {restored.self.toString(16)} ·{" "}
+        {Protobuf.Config.Config_LoRaConfig_RegionCode[restored.region]} ·{" "}
+        {Preset[restored.modemPreset]} · slot {restored.channelNum || "Auto"} · TX{" "}
+        {restored.txEnabled ? "ON" : "OFF"}
+        {restored.manual &&
+          (it
+            ? " · Scansione interrotta. Avviane una nuova per ripetere il test."
+            : " · Scan interrupted. Start a new scan to repeat the test.")}
+      </span>
+      <button
+        type="button"
+        className="underline"
+        onClick={() => useScan.setState({ restored: undefined })}
+      >
+        {it ? "Chiudi" : "Dismiss"}
+      </button>
+    </div>
+  );
+}
+
 export function ScanProgress() {
-  const { phase, left, label, live } = useScan();
+  const { phase, left, label, live, step, waiting, stopping } = useScan();
   const { i18n } = useTranslation();
   const it = i18n.language.startsWith("it");
   const dialog = useRef<HTMLDialogElement>(null);
@@ -87,7 +172,9 @@ export function ScanProgress() {
       }}
       className="m-auto w-[min(94%,32rem)] space-y-4 rounded-2xl bg-[#212329] p-6 text-[#f2eff3] backdrop:bg-black/70"
     >
-      <h2 className="font-semibold">Local Mesh Discovery · {label}</h2>
+      <h2 className="font-semibold">
+        Local Mesh Discovery {step} · {label}
+      </h2>
       <p role="status">
         {phase === "listen"
           ? (it ? "Ascolto" : "Listening") + " · " + left + " s"
@@ -99,8 +186,26 @@ export function ScanProgress() {
               ? "Cambio preset e riconnessione"
               : "Switching preset and reconnecting"}
       </p>
+      {waiting && (
+        <>
+          <p>
+            !{waiting.self.toString(16)} ·{" "}
+            {it ? "Attendo i dati della radio" : "Waiting for radio settings"} · {left} s
+          </p>
+          {left <= CONNECTION_RECONNECT_TIMEOUT_MS / 1000 - 10 && (
+            <BluetoothRetry id={waiting.id} it={it} />
+          )}
+        </>
+      )}
+      {stopping && phase === "tune" && (
+        <p>
+          {it
+            ? "Interruzione richiesta. Ripristino dopo la riconnessione."
+            : "Stop requested. Restoration will follow reconnection."}
+        </p>
+      )}
       {live && <Summary result={live} />}
-      <Button disabled={phase === "restore"} onClick={cancel}>
+      <Button disabled={phase === "restore" || stopping} onClick={cancel}>
         {it ? "Interrompi" : "Stop"}
       </Button>
     </dialog>
@@ -167,7 +272,8 @@ export default function Discovery() {
     <div className="space-y-4 text-sm">
       <p>
         {it ? "Radio locale" : "Local radio"} · !{self.toString(16)} ·{" "}
-        {lora?.usePreset ? Preset[lora.modemPreset] : "Custom"} · {lora?.channelNum || "Auto"}
+        {lora?.usePreset ? Preset[lora.modemPreset] : "Custom"} · slot {lora?.channelNum || "Auto"}
+        {lora && (lora.txEnabled ? " · TX ON" : " · TX OFF")}
       </p>
       {blocker && phase === "idle" && (
         <p role="status" className="text-amber-700 dark:text-amber-300">
@@ -187,6 +293,11 @@ export default function Discovery() {
             {it
               ? "Ripristino LoRa da verificare. Riconnetti la stessa radio e ripristina prima di riprendere le trasmissioni."
               : "LoRa restoration unverified. Reconnect this radio and restore it before transmitting."}
+          </p>
+          <p>
+            {it
+              ? "Il ripristino recupera le impostazioni LoRa. Per ripetere il test avvia una nuova scansione."
+              : "This restores LoRa settings only. Start a new scan to repeat the test."}
           </p>
           <Button
             disabled={!available || phase !== "idle"}

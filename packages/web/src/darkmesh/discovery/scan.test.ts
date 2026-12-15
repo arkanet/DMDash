@@ -3,7 +3,17 @@ import { Protobuf } from "@meshtastic/core";
 import { useDeviceStore, useAppStore, type Device } from "@core/stores";
 import { afterEach, beforeEach, it, expect, vi } from "vitest";
 import { collector, median, rank } from "./collect";
-import { observeRadio, cancel, scan, pending, ready, scanBlocker, useScan } from "./scan";
+import {
+  Preset,
+  historyKey,
+  observeRadio,
+  cancel,
+  scan,
+  pending,
+  ready,
+  scanBlocker,
+  useScan,
+} from "./scan";
 
 const packet = (from: number, id: number, extra = {}) =>
   create(Protobuf.Mesh.MeshPacketSchema, {
@@ -140,7 +150,7 @@ it("restores preset, slot and TX on stop and keeps unrelated settings", async ()
 it("rejects stale config after timeout and allows recovery on a fresh connection", async () => {
   reconnect = false;
   const job = scan(d, [4], 10);
-  await vi.advanceTimersByTimeAsync(70000);
+  await vi.advanceTimersByTimeAsync(185000);
   await job;
   expect(pending(42)).toBe(true);
   expect(useScan.getState().error).toContain("Reconnect");
@@ -213,3 +223,89 @@ it("reports why retuning is unavailable and never commits when blocked", async (
   expect(writes).toHaveLength(0);
   expect(pending(42)).toBe(false);
 });
+
+it("keeps all four 60s windows after a slow reboot and checkpoints completed presets", async () => {
+  const targets = [Preset.LONG_FAST, Preset.MEDIUM_FAST, Preset.MEDIUM_SLOW, Preset.SHORT_SLOW];
+  Object.assign(d.config.lora!, { modemPreset: Preset.MEDIUM_FAST, channelNum: 1 });
+  vi.spyOn(d.connection!, "commitEditSettings").mockImplementationOnce(async () => {
+    d = { ...d, connectionPhase: "disconnected" };
+    setTimeout(() => {
+      d = {
+        ...d,
+        connection: link(),
+        connectionPhase: "configured",
+        config: { ...d.config, lora: writes[0] },
+      };
+    }, 72000);
+    return 1;
+  });
+  const task = scan(d, targets, 60);
+  await vi.advanceTimersByTimeAsync(66000);
+  expect(useScan.getState()).toMatchObject({
+    phase: "tune",
+    step: "1/4",
+    waiting: { id: 7, self: 42 },
+  });
+  expect(useDeviceStore.getState().updateSavedConnection).toHaveBeenCalledWith(
+    7,
+    expect.objectContaining({ expectedReconnectUntil: Date.now() + 114000 }),
+  );
+  await vi.advanceTimersByTimeAsync(70000);
+  const history = () => JSON.parse(localStorage.getItem(historyKey(42))!);
+  expect(history()[0]).toMatchObject({
+    stopped: true,
+    results: [{ label: "LONG_FAST", seconds: 60 }],
+  });
+  await vi.advanceTimersByTimeAsync(180000);
+  await task;
+  expect(writes.map((item) => item.modemPreset)).toEqual([...targets, Preset.MEDIUM_FAST]);
+  expect(writes.slice(0, 4).every((item) => !item.txEnabled && !item.channelNum)).toBe(true);
+  expect(history()).toHaveLength(1);
+  expect(history()[0].stopped).toBe(false);
+  expect(history()[0].results.map((r: { seconds: number }) => r.seconds)).toEqual([60, 60, 60, 60]);
+  expect(useScan.getState()).toMatchObject({
+    phase: "idle",
+    error: "",
+    restored: {
+      self: 42,
+      modemPreset: Preset.MEDIUM_FAST,
+      channelNum: 1,
+      txEnabled: true,
+      manual: false,
+    },
+  });
+  expect(pending(42)).toBe(false);
+});
+
+it.each([true, false])(
+  "retains the backup if a recovery reports incorrect TX (mismatch %s)",
+  async (mismatch) => {
+    const home = { modemPreset: Preset.MEDIUM_FAST, channelNum: 1, region: 3, txEnabled: false };
+    localStorage.setItem("darkmesh.discovery.restore.42", JSON.stringify(home));
+    Object.assign(d.config.lora!, {
+      modemPreset: Preset.LONG_FAST,
+      channelNum: 0,
+      txEnabled: false,
+    });
+    vi.spyOn(d.connection!, "commitEditSettings").mockImplementationOnce(async () => {
+      d = {
+        ...d,
+        config: { ...d.config, lora: { ...writes[0]!, txEnabled: mismatch } },
+        connection: link(),
+      };
+      return 1;
+    });
+    const restore = scan(d, [], 0, { recover: true });
+    await vi.advanceTimersByTimeAsync(1000);
+    await restore;
+    expect(pending(42)).toBe(mismatch);
+    expect(localStorage.getItem(historyKey(42))).toBeNull();
+    expect(writes).toMatchObject([home]);
+    if (mismatch) {
+      expect(useScan.getState().restored).toBeUndefined();
+      expect(useScan.getState().error).toContain("LoRa readback");
+    } else {
+      expect(useScan.getState().restored).toMatchObject({ ...home, manual: true });
+    }
+  },
+);

@@ -86,6 +86,7 @@ export const subscribeAll = (
   connection: MeshDevice,
   messageStore: MessageStore,
   nodeDB: NodeDB,
+  isCurrent: () => boolean = () => true,
 ) => {
   let myNodeNum = 0;
   const recentNodeResponseAt = new Map<number, number>();
@@ -273,6 +274,7 @@ export const subscribeAll = (
   });
 
   connection.events.onDeviceStatus.subscribe((status) => {
+    if (!isCurrent()) return;
     device.setStatus(status);
     if (status === CoreTypes.DeviceStatusEnum.DeviceDisconnected) {
       device.setConnectionPhase("disconnected");
@@ -286,6 +288,7 @@ export const subscribeAll = (
   });
 
   connection.events.onMyNodeInfo.subscribe((nodeInfo) => {
+    if (!isCurrent()) return;
     useNewNodeNum(device.id, nodeInfo);
     myNodeNum = nodeInfo.myNodeNum;
   });
@@ -314,9 +317,11 @@ export const subscribeAll = (
   });
 
   connection.events.onChannelPacket.subscribe((channel) => {
+    if (!isCurrent()) return;
     device.addChannel(channel);
   });
   connection.events.onConfigPacket.subscribe((config) => {
+    if (!isCurrent()) return;
     device.setConfig(config);
   });
   connection.events.onModuleConfigPacket.subscribe((moduleConfig) => {
@@ -465,6 +470,7 @@ export const subscribeAll = (
   });
 
   connection.events.onPendingSettingsChange.subscribe((state) => {
+    if (!isCurrent()) return;
     device.setPendingSettingsChanges(state);
   });
 
