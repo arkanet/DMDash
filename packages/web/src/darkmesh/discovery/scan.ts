@@ -24,6 +24,15 @@ export const options = [
 export type BleEvent =
   | "open"
   | "open-polling"
+  | "device-listed"
+  | "device-missing"
+  | "list-unavailable"
+  | "watch-unavailable"
+  | "watch-failed"
+  | "watch-timeout"
+  | "advertisement"
+  | "gatt-connecting"
+  | "gatt-connected"
   | "gatt-ready"
   | "out-of-range"
   | "open-timeout"
@@ -45,15 +54,25 @@ export type Session = {
   self: number;
   results: Result[];
   stopped: boolean;
+  listeningComplete?: boolean;
   bluetooth?: BleTrace[];
-  restore?: { expectedTx: boolean; observedTx?: boolean; verified: boolean; retried: boolean };
+  restore?: {
+    expectedTx: boolean;
+    observedTx?: boolean;
+    verified: boolean;
+    retried: boolean;
+    recovery?: "late" | "manual";
+  };
 };
 function trace(session: Session, phase: BleTrace["phase"], preset: string) {
   const started = Date.now();
   const entry: BleTrace = { preset, phase, events: [] };
   (session.bluetooth ??= []).push(entry);
   return (event: BleEvent) => {
-    if (entry.events.length < 80) entry.events.push({ ms: Date.now() - started, event });
+    if (entry.events.length < 79 || event === "timeout" || event === "configured")
+      entry.events.push({ ms: Date.now() - started, event });
+    if (event === "out-of-range" || event === "advertisement" || event === "gatt-ready")
+      publish({ outOfRange: event === "out-of-range" });
   };
 }
 type State = {
@@ -67,6 +86,7 @@ type State = {
   waiting?: { id: number; self: number };
   stopping?: boolean;
   retryTx?: boolean;
+  outOfRange?: boolean;
   restored?: Home & { self: number; manual: boolean };
 };
 export const useScan = store<State>(() => ({ phase: "idle", label: "", left: 0, error: "" }));
@@ -235,7 +255,7 @@ async function tune(session: Session, id: number, goal: Home) {
     throw Error("Reconnect timeout");
   } finally {
     cleanup?.();
-    publish({ waiting: undefined, left: 0 });
+    publish({ outOfRange: false, waiting: undefined, left: 0 });
   }
 }
 
@@ -260,7 +280,31 @@ function saveSession(session: Session) {
 }
 
 type Plan = { self: number; start: number; targets: number[]; seconds: number; next: number };
-type Backup = Home & { plan?: Plan };
+type Backup = Home & { plan?: Plan; sessionStart?: number };
+
+// Recovery can finish after the scan has already been exported or after a
+// reload. Patch only the exact saved session. Older backups have no such ID.
+function updateRecovery(
+  self: number,
+  start: number | undefined,
+  result: Session["restore"],
+  traces?: BleTrace[],
+) {
+  if (start === undefined || !result) return;
+  try {
+    const key = historyKey(self);
+    const history: Session[] = JSON.parse(localStorage.getItem(key) ?? "[]");
+    const entry = history.find((s) => s.self === self && s.start === start);
+    if (!entry || (entry.restore && entry.restore.expectedTx !== result.expectedTx)) return;
+    entry.restore = { ...result, retried: result.retried || !!entry.restore?.retried };
+    if (result.verified && entry.listeningComplete) entry.stopped = false;
+    if (traces?.length) entry.bluetooth = [...(entry.bluetooth ?? []), ...traces].slice(-32);
+    localStorage.setItem(key, JSON.stringify(history));
+    publish({ latest: entry });
+  } catch {
+    // Unavailable history must not cause another radio write.
+  }
+}
 
 function readBackup(lora: LoRa, self: number) {
   const saved: Backup = JSON.parse(localStorage.getItem(key(self)) ?? "null");
@@ -287,7 +331,11 @@ function readBackup(lora: LoRa, self: number) {
     const config = fromBinary(schema, Uint8Array.from(snapshot));
     if (!matches(config, saved)) throw Error("Backup");
   }
-  return { original: { modemPreset, channelNum, region, txEnabled, snapshot }, plan: saved.plan };
+  return {
+    original: { modemPreset, channelNum, region, txEnabled, snapshot },
+    plan: saved.plan,
+    sessionStart: saved.plan?.start ?? saved.sessionStart,
+  };
 }
 
 // Confirm a BLE restore with an independent, local-only LoRa request. A cached
@@ -354,8 +402,8 @@ async function confirmLocalLoRa(self: number, id: number, link: Link) {
   }
 }
 
-async function restoreHome(session: Session, id: number, home: Home) {
-  session.restore = { expectedTx: home.txEnabled, verified: false, retried: false };
+async function restoreHome(session: Session, id: number, home: Home, retry = false) {
+  session.restore = { expectedTx: home.txEnabled, verified: false, retried: retry };
   for (let attempt = 0; attempt < 2; attempt++) {
     await tune(session, id, home);
     const radio = current(session.self, id);
@@ -379,40 +427,73 @@ async function restoreHome(session: Session, id: number, home: Home) {
       !equals(schema, value, settings(observed, readBackup(observed, session.self).original))
     )
       throw Error("LoRa readback");
-    if (attempt) throw Error("LoRa readback: TX OFF");
+    if (attempt || retry) throw Error("LoRa readback: TX OFF");
     session.restore.retried = true;
     publish({ retryTx: true });
   }
 }
 
-// A late reboot may complete after the BLE deadline. Confirm it from a new
-// handshake without sending a second write. Never consume a resumable plan.
+// A single repair may continue a timed-out final BLE restore in this tab.
+// A reload, a different connection or a later session cannot authorize TX.
+let lateTx: { self: number; id: number; start: number; home: Home; until: number } | undefined;
+
 export async function verifyLateRestore(device: Device) {
   const self = device.myNodeNum,
-    lora = device.config.lora;
-  if (!self || !lora || !pending(self) || !ready(device) || useScan.getState().phase !== "idle")
+    lora = device.config.lora,
+    id = device.connectionId;
+  if (
+    !self ||
+    !lora ||
+    id == null ||
+    !pending(self) ||
+    !ready(device) ||
+    useScan.getState().phase !== "idle"
+  )
     return;
   try {
-    const { original, plan } = readBackup(lora, self);
+    const { original, plan, sessionStart } = readBackup(lora, self);
+    if (plan || !original.snapshot) return;
+    const link = device.connection;
+    if (!link || checkedLinks.has(link) || current(self, id)?.link !== link) return;
+    const expected = settings(lora, original);
+    const txMissing =
+      original.txEnabled &&
+      !lora.txEnabled &&
+      equals(schema, lora, { ...expected, txEnabled: false });
+    if (!txMissing && !equals(schema, lora, expected)) return;
+    const backup = localStorage.getItem(key(self));
+    const ble = handlers.has(link);
+    if (txMissing && !ble) return;
+    const observed = ble ? await confirmLocalLoRa(self, id, link) : lora;
     if (
-      plan ||
-      !original.snapshot ||
-      !matches(lora, original) ||
-      !equals(schema, lora, settings(lora, original))
+      !equals(schema, lora, observed) ||
+      useScan.getState().phase !== "idle" ||
+      backup !== localStorage.getItem(key(self)) ||
+      current(self, id)?.link !== link
     )
       return;
-    const link = device.connection;
-    if (!link || checkedLinks.has(link) || device.connectionId == null) return;
-    if (handlers.has(link)) {
-      const backup = localStorage.getItem(key(self));
-      const observed = await confirmLocalLoRa(self, device.connectionId, link);
+    updateRecovery(self, sessionStart, {
+      expectedTx: original.txEnabled,
+      observedTx: observed.txEnabled,
+      verified: !txMissing,
+      retried: false,
+      recovery: "late",
+    });
+    if (txMissing) {
+      const permit = lateTx;
       if (
-        !equals(schema, lora, observed) ||
-        useScan.getState().phase !== "idle" ||
-        backup !== localStorage.getItem(key(self))
-      )
-        return;
+        permit &&
+        permit.self === self &&
+        permit.id === id &&
+        permit.start === sessionStart &&
+        Date.now() < permit.until &&
+        equals(schema, expected, settings(lora, permit.home))
+      ) {
+        await runScan(device, [], 0, { recover: true }, permit);
+      }
+      return;
     }
+    lateTx = undefined;
     localStorage.removeItem(key(self));
     publish({ restored: { self, ...original, manual: false }, error: "" });
   } catch {
@@ -480,19 +561,25 @@ export function resumable(d: Device) {
   }
 }
 
-export async function scan(
+type ScanOptions = { recover?: boolean; allowCustomPrimary?: boolean; resume?: Plan };
+
+export function scan(d: Device, targets: number[], seconds: number, options: ScanOptions = {}) {
+  return runScan(d, targets, seconds, options);
+}
+
+async function runScan(
   d: Device,
   targets: number[],
   seconds: number,
-  {
-    recover,
-    allowCustomPrimary,
-    resume,
-  }: { recover?: boolean; allowCustomPrimary?: boolean; resume?: Plan } = {},
+  { recover, allowCustomPrimary, resume }: ScanOptions,
+  repair?: NonNullable<typeof lateTx>,
 ) {
   if (useScan.getState().phase !== "idle" || !d.myNodeNum || d.connectionId == null) return;
   const self = d.myNodeNum,
     id = d.connectionId;
+  if (repair && repair !== lateTx) return;
+  lateTx = undefined;
+  let recoveryStart: number | undefined;
   const session: Session = { self, start: Date.now(), results: [], stopped: false };
   const protect = (e: BeforeUnloadEvent) => {
     e.preventDefault();
@@ -509,7 +596,8 @@ export async function scan(
     step: undefined,
     restored: undefined,
     stopping: false,
-    retryTx: false,
+    retryTx: !!repair,
+    outOfRange: false,
   });
   window.addEventListener("beforeunload", protect);
   try {
@@ -517,7 +605,9 @@ export async function scan(
     if (!start) throw Error("Radio offline");
     if (recover) {
       if (start.link !== d.connection || !ready(start.device)) throw Error("CH0 / LoRa");
-      home = readBackup(start.lora, self).original;
+      const saved = readBackup(start.lora, self);
+      home = saved.original;
+      recoveryStart = saved.sessionStart;
       return;
     }
     if (resume) {
@@ -611,7 +701,7 @@ export async function scan(
               }
             } finally {
               cleanup?.();
-              publish({ waiting: undefined });
+              publish({ outOfRange: false, waiting: undefined });
             }
             continue;
           }
@@ -634,15 +724,20 @@ export async function scan(
       } finally {
         unsubscribe();
         session.results.push(data.result(label, Math.min(seconds, Math.floor(elapsedMs / 1000))));
-        if (home && complete && saveSession({ ...session, stopped: true })) {
+        session.listeningComplete = complete && index + 1 === plan.length;
+        if (
+          home &&
+          complete &&
+          !session.listeningComplete &&
+          saveSession({ ...session, stopped: true })
+        ) {
           const next = index + 1;
           localStorage.setItem(
             key(self),
-            JSON.stringify(
-              next === targets.length
-                ? home
-                : { ...home, plan: { self, start: session.start, targets, seconds, next } },
-            ),
+            JSON.stringify({
+              ...home,
+              plan: { self, start: session.start, targets, seconds, next },
+            }),
           );
         }
       }
@@ -657,20 +752,45 @@ export async function scan(
         label: Preset[home.modemPreset] ?? "",
         live: undefined,
       });
-      if (recover || stop) {
+      if (session.listeningComplete)
+        saveSession({
+          ...session,
+          stopped: true,
+          restore: { expectedTx: home.txEnabled, verified: false, retried: false },
+        });
+      if (recover || stop || session.listeningComplete) {
         // An explicit stop or restore retires the plan even if the reboot fails.
         try {
-          localStorage.setItem(key(self), JSON.stringify(home));
+          localStorage.setItem(
+            key(self),
+            JSON.stringify({ ...home, sessionStart: recover ? recoveryStart : session.start }),
+          );
         } catch {
           // Keep the existing backup and still attempt to restore the radio.
         }
       }
       try {
-        await restoreHome(session, id, home);
+        await restoreHome(session, id, home, !!repair);
         localStorage.removeItem(key(self));
-        publish({ restored: { self, ...home, manual: !!recover } });
+        publish({ restored: { self, ...home, manual: !!recover && !repair } });
       } catch (e) {
         error = [error, "Restore · " + String(e)].filter(Boolean).join(" · ");
+        const last = session.bluetooth?.at(-1);
+        if (
+          !recover &&
+          session.listeningComplete &&
+          home.txEnabled &&
+          home.snapshot &&
+          !session.restore?.retried &&
+          last?.phase === "restore" &&
+          last.events.at(-1)?.event === "timeout"
+        ) {
+          lateTx = { self, id, start: session.start, home, until: Date.now() + 300000 };
+        }
+      }
+      if (recover && session.restore) {
+        session.restore.recovery = repair ? "late" : "manual";
+        updateRecovery(self, recoveryStart, session.restore, session.bluetooth);
       }
     }
     window.removeEventListener("beforeunload", protect);

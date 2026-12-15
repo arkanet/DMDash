@@ -107,8 +107,9 @@ export class TransportWebBluetooth implements Types.Transport {
     device: BluetoothDevice,
     signal?: AbortSignal,
     pollOnly = false,
+    onConnected?: () => void,
   ): Promise<TransportWebBluetooth> {
-    return await TransportWebBluetooth.prepareConnection(device, signal, pollOnly);
+    return await TransportWebBluetooth.prepareConnection(device, signal, pollOnly, onConnected);
   }
 
   /**
@@ -121,6 +122,7 @@ export class TransportWebBluetooth implements Types.Transport {
     device: BluetoothDevice,
     signal?: AbortSignal,
     pollOnly = false,
+    onConnected?: () => void,
   ): Promise<TransportWebBluetooth> {
     signal?.throwIfAborted();
     const gattServer = await device.gatt?.connect();
@@ -128,6 +130,7 @@ export class TransportWebBluetooth implements Types.Transport {
     if (!gattServer) {
       throw new Error("Failed to connect to GATT server");
     }
+    onConnected?.();
     if (isAndroidBluetoothHost()) {
       await delay(ANDROID_GATT_CONNECT_SETTLE_MS);
     }

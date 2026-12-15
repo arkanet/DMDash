@@ -75,6 +75,7 @@ function Summary({ result: r }: { result: Result }) {
 
 function BluetoothRetry({ id, it }: { id: number; it: boolean }) {
   const { connections, reselectBluetooth } = useConnections();
+  const outOfRange = useScan((s) => s.outOfRange);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const conn = connections.find((c) => c.id === id);
@@ -89,9 +90,13 @@ function BluetoothRetry({ id, it }: { id: number; it: boolean }) {
   return (
     <div className="space-y-2">
       <p className="text-sm">
-        {it
-          ? "Se il riaggancio si blocca, riseleziona la stessa radio senza ricaricare la pagina."
-          : "If reconnection stalls, reselect the same radio without reloading the page."}
+        {outOfRange
+          ? it
+            ? "Il browser non vede la radio. Al termine del riavvio puoi riselezionarla qui. Il tentativo automatico continua."
+            : "The browser cannot see the radio. Once it restarts you can select it here. Automatic retries continue."
+          : it
+            ? "Se il riaggancio si blocca, riseleziona la stessa radio senza ricaricare la pagina."
+            : "If reconnection stalls, reselect the same radio without reloading the page."}
       </p>
       <Button
         disabled={busy}
@@ -360,7 +365,13 @@ export default function Discovery() {
             disabled={!available || phase !== "idle"}
             onClick={() => void scan(d, [], 0, { recover: true })}
           >
-            {it ? "Verifica e ripristina" : "Check and restore"}
+            {homeTx && lora && !lora.txEnabled && !paused
+              ? it
+                ? "Verifica e ripristina TX ON"
+                : "Check and restore TX ON"
+              : it
+                ? "Verifica e ripristina"
+                : "Check and restore"}
           </Button>
         </div>
       ) : (
@@ -473,7 +484,16 @@ export default function Discovery() {
               </>
             ) : (
               <>
-                {s.results.length} preset{s.stopped ? " · STOP" : ""}
+                {s.results.length} preset{s.stopped && !s.listeningComplete ? " · STOP" : ""}
+                {s.restore &&
+                  (s.restore.verified
+                    ? " · " +
+                      (it ? "Ripristino verificato" : "Restore verified") +
+                      " · TX " +
+                      (s.restore.observedTx ? "ON" : "OFF")
+                    : it
+                      ? " · Ripristino non verificato"
+                      : " · Restore unverified")}
               </>
             )}
           </summary>

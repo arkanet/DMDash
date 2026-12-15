@@ -1,5 +1,12 @@
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
-import { Preset, pending, scan, useScan } from "@app/darkmesh/discovery/scan";
+import {
+  Preset,
+  pending,
+  scan,
+  useScan,
+  verifyLateRestore,
+  historyKey,
+} from "@app/darkmesh/discovery/scan";
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { MeshDevice, Types, Protobuf } from "@meshtastic/core";
@@ -190,6 +197,15 @@ it("reopens the chooser on manual retry without reloading or accepting a differe
 
 it.each([
   "hung",
+  "slow reboot",
+  "advertising reboot",
+  "range until reboot",
+  "permanent range error",
+  "restore timeout TX off",
+  "restore timeout TX on",
+  "restore timeout expired",
+  "restore timeout different profile",
+  "restore timeout TX stuck",
   "manual",
   "missed disconnect",
   "stale GATT",
@@ -211,6 +227,15 @@ it.each([
     name: "Test",
     gatt,
   }) as unknown as BluetoothDevice;
+  const watches: AbortSignal[] = [];
+  if (mode === "advertising reboot") {
+    Object.assign(bt, {
+      watchAdvertisements: async ({ signal }: { signal: AbortSignal }) => {
+        watches.push(signal);
+        setTimeout(() => bt.dispatchEvent(new Event("advertisementreceived")), 22000);
+      },
+    });
+  }
   const requestDevice = vi.fn().mockResolvedValue(bt);
   let currentBt = bt;
   const getDevices =
@@ -343,9 +368,30 @@ it.each([
       disconnect: vi.fn().mockResolvedValue(undefined),
     } as unknown as TransportWebBluetooth;
   };
+  let committed = 0;
   const open = vi
     .spyOn(TransportWebBluetooth, "createFromDevice")
     .mockImplementation(async (device) => {
+      if (
+        mode.startsWith("restore timeout") &&
+        writes.length === 5 &&
+        !requestDevice.mock.calls.length
+      )
+        throw new DOMException("Bluetooth Device is no longer in range.", "NotFoundError");
+      if (writes.length) {
+        if (mode === "slow reboot") await new Promise((resolve) => setTimeout(resolve, 24500));
+        if (mode === "advertising reboot") {
+          expect(watches.at(-1)?.aborted).toBe(false);
+          expect(Date.now() - committed).toBeGreaterThanOrEqual(22000);
+        }
+        if (
+          mode === "permanent range error" ||
+          (mode === "range until reboot" &&
+            [2, 5].includes(writes.length) &&
+            Date.now() - committed < 22000)
+        )
+          throw new DOMException("Bluetooth Device is no longer in range.", "NotFoundError");
+      }
       if (device !== currentBt)
         throw new DOMException("GATT server is disconnected", "NetworkError");
       if (
@@ -363,9 +409,12 @@ it.each([
     if (c.payloadVariant.case !== "lora") throw Error("Unexpected role write");
     lora = c.payloadVariant.value;
     writes.push(lora);
+    if (mode === "restore timeout TX stuck" && writes.length === 6)
+      lora = { ...lora, txEnabled: false };
     return 1;
   });
   vi.spyOn(MeshDevice.prototype, "commitEditSettings").mockImplementation(async () => {
+    committed = Date.now();
     const previous = currentBt;
     if (mode === "stale GATT" && [2, 4].includes(writes.length)) {
       currentBt = Object.assign(new EventTarget(), {
@@ -401,11 +450,15 @@ it.each([
       );
     const targets = [Preset.LONG_FAST, Preset.MEDIUM_FAST, Preset.MEDIUM_SLOW, Preset.SHORT_FAST];
     const task = scan(device(), targets, 120);
-    await vi.advanceTimersByTimeAsync(8999);
+    await vi.advanceTimersByTimeAsync(249);
     expect(open).toHaveBeenCalledOnce();
-    await vi.advanceTimersByTimeAsync(4000);
-    expect(open).toHaveBeenCalledTimes(2);
-    if (mode === "hung") {
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(open).toHaveBeenCalledTimes(
+      ["advertising reboot", "missed disconnect", "permission lookup hangs"].includes(mode) ? 1 : 2,
+    );
+    await vi.advanceTimersByTimeAsync(11750);
+    expect(open).toHaveBeenCalledTimes(mode === "advertising reboot" ? 1 : 2);
+    if (mode === "hung" || mode === "permanent range error") {
       await vi.advanceTimersByTimeAsync(47002);
       expect(saved().status).toBe("error");
       expect(pending(42)).toBe(true);
@@ -415,6 +468,7 @@ it.each([
       });
       expect(useScan.getState().phase).toBe("idle");
       const count = open.mock.calls.length;
+      if (mode === "permanent range error") expect(count).toBe(7);
       late(makeTransport());
       await vi.advanceTimersByTimeAsync(402000);
       expect(open).toHaveBeenCalledTimes(count);
@@ -429,6 +483,50 @@ it.each([
       await vi.advanceTimersByTimeAsync(500);
       expect(saved().status).toBe("configured");
       expect(requestDevice).toHaveBeenCalledOnce();
+    } else if (mode.startsWith("restore timeout")) {
+      await vi.advanceTimersByTimeAsync(560000);
+      expect(writes).toHaveLength(5);
+      expect(pending(42)).toBe(true);
+      const history = () => JSON.parse(localStorage.getItem(historyKey(42))!);
+      expect(history()[0]).toMatchObject({
+        listeningComplete: true,
+        stopped: true,
+        restore: { verified: false, expectedTx: true },
+      });
+      expect(history()[0].restore.observedTx).toBeUndefined();
+      if (mode === "restore timeout expired") await vi.advanceTimersByTimeAsync(301000);
+      const off = mode !== "restore timeout TX on";
+      lora = { ...lora, txEnabled: !off };
+      if (mode === "restore timeout different profile") lora.hopLimit = 5;
+      expect(await result.current.connect(conn.id, { allowPrompt: true, reconnect: true })).toBe(
+        true,
+      );
+      await vi.advanceTimersByTimeAsync(1000);
+      const check = verifyLateRestore(device());
+      await vi.advanceTimersByTimeAsync(12000);
+      await check;
+      const stuck = mode === "restore timeout TX stuck";
+      const repair = mode === "restore timeout TX off" || stuck;
+      const verified = !off || (repair && !stuck);
+      expect(writes).toHaveLength(repair ? 6 : 5);
+      expect(pending(42)).toBe(!verified);
+      expect(history()).toHaveLength(1);
+      expect(history()[0].results).toHaveLength(4);
+      expect(history()[0]).toMatchObject({
+        stopped: !verified,
+        restore: { verified, retried: repair },
+      });
+      if (verified)
+        expect(history()[0].restore).toMatchObject({ observedTx: true, recovery: "late" });
+      if (repair) {
+        expect(writes[5]).toMatchObject({
+          modemPreset: Preset.MEDIUM_FAST,
+          channelNum: 1,
+          txEnabled: true,
+        });
+        await verifyLateRestore(device());
+        expect(writes).toHaveLength(6);
+      }
     } else {
       if (mode === "manual") {
         open.mockImplementation(async () => makeTransport());
@@ -472,9 +570,24 @@ it.each([
           "MEDIUM_FAST",
         ]);
         expect(trace?.at(-1)?.phase).toBe("restore");
+        if (mode === "advertising reboot") {
+          expect(watches).toHaveLength(5);
+          expect(watches.every((s) => s.aborted)).toBe(true);
+          expect(trace?.every((t) => t.events.some((e) => e.event === "advertisement"))).toBe(true);
+        }
+        if (mode === "range until reboot") {
+          for (const index of [1, 4]) {
+            expect(trace?.[index]?.events.find((e) => e.event === "open-polling")?.ms).toBe(22000);
+          }
+        }
         expect(trace?.every((t) => t.events.at(-1)?.event === "configured")).toBe(true);
         expect(open.mock.calls.filter((call) => call[2])).toHaveLength(
-          ["silent config", "incomplete config", "range error without getDevices"].includes(mode)
+          [
+            "silent config",
+            "incomplete config",
+            "range error without getDevices",
+            "range until reboot",
+          ].includes(mode)
             ? 2
             : 0,
         );

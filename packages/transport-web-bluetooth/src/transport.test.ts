@@ -382,11 +382,35 @@ it("does not discover stale services if a canceled GATT connection eventually re
         }),
     },
   } as unknown as BluetoothDevice;
-  const opening = TransportWebBluetooth.createFromDevice(device, controller.signal);
+  const connected = vi.fn();
+  const opening = TransportWebBluetooth.createFromDevice(
+    device,
+    controller.signal,
+    false,
+    connected,
+  );
   controller.abort();
   finish(server);
   await expect(opening).rejects.toMatchObject({ name: "AbortError" });
   expect(lookup).not.toHaveBeenCalled();
+  expect(connected).not.toHaveBeenCalled();
+});
+
+it("distinguishes a connected radio from a failed service lookup", async () => {
+  const connected = vi.fn();
+  const device = {
+    gatt: {
+      connect: async () => ({
+        getPrimaryService: async () => {
+          expect(connected).toHaveBeenCalledOnce();
+          throw Error("service unavailable");
+        },
+      }),
+    },
+  } as unknown as BluetoothDevice;
+  await expect(
+    TransportWebBluetooth.createFromDevice(device, undefined, false, connected),
+  ).rejects.toThrow("service unavailable");
 });
 
 it("drains the data characteristic on a fallback link without notifications and stops polling on disconnect", async () => {

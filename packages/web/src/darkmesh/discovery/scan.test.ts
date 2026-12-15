@@ -503,4 +503,39 @@ it("accepts a delayed final reboot without rewriting TX or losing a mismatching 
   expect(pending(42)).toBe(false);
   expect(writes).toHaveLength(2);
   expect(useScan.getState().restored?.txEnabled).toBe(true);
+  expect(JSON.parse(localStorage.getItem(historyKey(42))!)).toMatchObject([
+    {
+      stopped: false,
+      listeningComplete: true,
+      restore: { verified: true, observedTx: true, recovery: "late" },
+    },
+  ]);
+});
+
+it("updates only the matching interrupted session after a manual TX restore", async () => {
+  const home = d.config.lora!;
+  const job = scan(d, [Preset.SHORT_FAST], 10);
+  await vi.advanceTimersByTimeAsync(2000);
+  reconnect = false;
+  await vi.advanceTimersByTimeAsync(73000);
+  await job;
+  const [previous] = JSON.parse(localStorage.getItem(historyKey(42))!);
+  const other = { ...previous, start: previous.start - 1 };
+  localStorage.setItem(historyKey(42), JSON.stringify([previous, other]));
+  useScan.setState({ latest: undefined });
+  d = { ...d, connection: link(), config: { ...d.config, lora: { ...home, txEnabled: false } } };
+  reconnect = true;
+  const restore = scan(d, [], 0, { recover: true });
+  await vi.advanceTimersByTimeAsync(1000);
+  await restore;
+  const history = JSON.parse(localStorage.getItem(historyKey(42))!);
+  expect(history).toHaveLength(2);
+  expect(history[0]).toMatchObject({
+    start: previous.start,
+    stopped: false,
+    results: previous.results,
+    restore: { expectedTx: true, observedTx: true, verified: true, recovery: "manual" },
+  });
+  expect(history[1]).toEqual(other);
+  expect(writes).toHaveLength(3);
 });
