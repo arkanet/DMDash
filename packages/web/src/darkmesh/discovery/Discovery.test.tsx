@@ -115,10 +115,12 @@ it("lets users choose all seven presets before the radio is ready, and checks co
 });
 
 const reconnect = vi.fn();
+const canRetry = vi.fn().mockReturnValue(false);
 vi.mock("@app/pages/Connections/useConnections", () => ({
   useConnections: () => ({
     connections: [{ id: 7, type: "bluetooth", deviceId: "paired", status: "error" }],
     reselectBluetooth: reconnect,
+    canRetryBluetooth: canRetry,
   }),
 }));
 
@@ -169,7 +171,40 @@ it.each(["tune", "restore"] as const)(
       await act(async () =>
         fireEvent.click(screen.getByRole("button", { name: "Reconnect and continue" })),
       );
-      expect(reconnect).toHaveBeenCalledWith(7);
+      expect(reconnect).toHaveBeenCalledWith(
+        7,
+        false,
+        expect.any(AbortSignal),
+        expect.any(Function),
+      );
+      expect(screen.getByRole("alert")).toBeVisible();
+      reconnect.mockImplementationOnce(
+        (_id, _cached, signal) =>
+          new Promise((_, reject) =>
+            signal.addEventListener("abort", () =>
+              reject(new DOMException("cancelled", "AbortError")),
+            ),
+          ),
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Reconnect and continue" }));
+      expect(screen.getByText(/Waiting up to 30 s/)).toBeVisible();
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "Cancel wait" })));
+      expect(screen.getByRole("alert")).toHaveTextContent(/Selection cancelled/);
+      expect(screen.getByRole("button", { name: "Reconnect and continue" })).toBeEnabled();
+      reconnect.mockRejectedValueOnce(new DOMException("timeout", "TimeoutError"));
+      await act(async () =>
+        fireEvent.click(screen.getByRole("button", { name: "Reconnect and continue" })),
+      );
+      expect(screen.getByRole("alert")).toHaveTextContent(/No response/);
+      canRetry.mockReturnValue(true);
+      view.rerender(<ScanProgress />);
+      expect(screen.getByRole("button", { name: "Reselect Bluetooth radio" })).toBeEnabled();
+      reconnect.mockResolvedValueOnce(false);
+      await act(async () =>
+        fireEvent.click(screen.getByRole("button", { name: "Reconnect and continue" })),
+      );
+      expect(reconnect).toHaveBeenLastCalledWith(7, true, undefined, expect.any(Function));
+      canRetry.mockReturnValue(false);
       expect(screen.getByRole("alert")).toBeVisible();
       expect(paused).not.toHaveBeenCalled();
       fireEvent.click(screen.getByRole("button", { name: "Close and keep backup" }));

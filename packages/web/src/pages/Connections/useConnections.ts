@@ -156,6 +156,11 @@ function stopConnectionTasks(id: ConnectionId) {
 // One absolute deadline per reboot, independent of GATT promises, React
 // mount/unmount and the number of failed handshakes.
 type RecordBle = (event: BleEvent) => void;
+// Keep a stalled handle only for this step, never for a later scan or a
+// device rejected as out of range. The user can retry it once without a picker.
+const stalledRadios = new WeakMap<RecordBle, BluetoothDevice>();
+const PICKER_TIMEOUT_MS = 30000;
+const DIRECT_RETRY_MS = 15000;
 const bleWindows = new Map<
   ConnectionId,
   {
@@ -196,7 +201,21 @@ function beginBleWindow(id: ConnectionId, until: number, retryAt = 0, record?: R
     () => {
       const state = useDeviceStore.getState();
       const conn = state.getSavedConnections().find((c) => c.id === id);
-      bleWindows.get(id)?.record?.("timeout");
+      const window = bleWindows.get(id);
+      const handle = transports.get(id);
+      if (
+        window?.record &&
+        window.retryAt &&
+        !window.rangeMisses &&
+        opening.has(id) &&
+        handle &&
+        "gatt" in handle &&
+        conn?.type === "bluetooth" &&
+        handle.id === conn.deviceId
+      ) {
+        stalledRadios.set(window.record, handle);
+      }
+      window?.record?.("timeout");
       resetConnectionReconnect(id);
       if (!conn || userDisconnects.has(id)) return;
       removeBluetoothDisconnectListener(id);
@@ -1341,7 +1360,16 @@ export function useConnections() {
 
   // Only a user gesture can reopen Chrome's chooser. Never silently replace
   // the Bluetooth device underneath an in-progress preset change.
-  const reselectBluetooth = async (id: ConnectionId) => {
+  const canRetryBluetooth = (id: ConnectionId) => {
+    const { waiting, paused } = useScan.getState();
+    return !!(paused && waiting?.id === id && waiting.record && stalledRadios.has(waiting.record));
+  };
+  const reselectBluetooth = async (
+    id: ConnectionId,
+    direct = false,
+    signal?: AbortSignal,
+    onPickerClosed?: () => void,
+  ) => {
     const current = () =>
       useDeviceStore
         .getState()
@@ -1351,17 +1379,59 @@ export function useConnections() {
     const request = useScan.getState().waiting;
     if (before?.type !== "bluetooth" || !before.deviceId || before.transport === "native")
       return false;
-    if (bluetoothPickers.has(id)) return false;
-    bluetoothPickers.add(id);
+    if (bluetoothPickers.has(id) || signal?.aborted) return false;
+    const record = request?.id === id ? request.record : undefined;
     let selected: BluetoothDevice;
-    try {
-      selected = await navigator.bluetooth.requestDevice({
-        filters: [{ services: [TransportWebBluetooth.ServiceUuid] }],
-      });
-    } finally {
-      bluetoothPickers.delete(id);
+    if (direct) {
+      const cached = record && stalledRadios.get(record);
+      if (!cached || !canRetryBluetooth(id)) return false;
+      selected = cached;
+    } else {
+      bluetoothPickers.add(id);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let cancel: (() => void) | undefined;
+      try {
+        record?.("picker-requested");
+        // Call synchronously inside the click. Web Bluetooth has no AbortSignal
+        // for its chooser, so expire our wait and discard any late result.
+        const choice = navigator.bluetooth.requestDevice({
+          filters: [{ services: [before.gattServiceUUID || TransportWebBluetooth.ServiceUuid] }],
+        });
+        selected = await Promise.race([
+          choice,
+          new Promise<never>((_, reject) => {
+            cancel = () => reject(new DOMException("Selection cancelled", "AbortError"));
+            signal?.addEventListener("abort", cancel, { once: true });
+            timer = setTimeout(
+              () => reject(new DOMException("Selection timed out", "TimeoutError")),
+              PICKER_TIMEOUT_MS,
+            );
+          }),
+        ]);
+      } catch (error) {
+        const name = error instanceof Error ? error.name : "";
+        record?.(
+          name === "TimeoutError"
+            ? "picker-timeout"
+            : name === "AbortError" || name === "NotFoundError"
+              ? "picker-cancelled"
+              : name === "SecurityError" || name === "NotAllowedError"
+                ? "picker-blocked"
+                : "picker-failed",
+        );
+        throw error;
+      } finally {
+        clearTimeout(timer);
+        if (cancel) signal?.removeEventListener("abort", cancel);
+        bluetoothPickers.delete(id);
+        onPickerClosed?.();
+      }
     }
-    if (selected.id !== before.deviceId) return false;
+    if (signal?.aborted) return false;
+    if (selected.id !== before.deviceId) {
+      record?.("picker-mismatch");
+      return false;
+    }
     const conn = current();
     if (
       conn?.type !== "bluetooth" ||
@@ -1375,7 +1445,8 @@ export function useConnections() {
     if (paused && waiting?.id === id && waiting.record) {
       // The chooser may have been open when the automatic window elapsed.
       // Start a fresh bounded handshake without resending the preset.
-      const until = Date.now() + DISCOVERY_RECONNECT_MS;
+      stalledRadios.delete(waiting.record);
+      const until = Date.now() + (direct ? DIRECT_RETRY_MS : DISCOVERY_RECONNECT_MS);
       updateSavedConnection(id, {
         expectedReconnectUntil: until,
         expectedReconnectReason: "device-reboot",
@@ -1387,7 +1458,7 @@ export function useConnections() {
       conn.expectedReconnectUntil !== before.expectedReconnectUntil
     )
       return false;
-    bleWindows.get(id)?.record?.("manual");
+    bleWindows.get(id)?.record?.(direct ? "cached-retry" : "manual");
     // A user-selected peripheral takes priority over a stalled automatic open.
     cancelOpen(id);
     removeBluetoothDisconnectListener(id);
@@ -1660,6 +1731,7 @@ export function useConnections() {
     addConnection,
     addConnectionAndConnect,
     reselectBluetooth,
+    canRetryBluetooth,
     connect,
     disconnect,
     removeConnection,

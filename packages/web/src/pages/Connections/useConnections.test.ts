@@ -204,6 +204,8 @@ it.each([
   "permanent range error",
   "resume after timeout",
   "chooser crosses timeout",
+  "third preset direct retry",
+  "third preset stuck chooser",
   "late restore picker",
   "early advertisement",
   "watch rejected while connected",
@@ -256,8 +258,10 @@ it.each([
   let currentBt = bt;
   const cachedOnly = mode === "cached peripheral lost on four presets";
   const thirdAttempt = mode === "cached peripheral recovers on third attempt";
+  const thirdPreset = mode.startsWith("third preset");
+  let stalledOpens = 0;
   const getDevices =
-    cachedOnly || thirdAttempt || mode === "range error without getDevices"
+    thirdPreset || cachedOnly || thirdAttempt || mode === "range error without getDevices"
       ? undefined
       : vi.fn(async () => {
           if (mode === "permission lookup hangs") await new Promise(() => {});
@@ -390,6 +394,12 @@ it.each([
   const open = vi
     .spyOn(TransportWebBluetooth, "createFromDevice")
     .mockImplementation(async (device) => {
+      if (thirdPreset && writes.length > 0) {
+        if (writes.length < 3)
+          await new Promise((resolve) => setTimeout(resolve, writes.length === 1 ? 22244 : 20659));
+        if (writes.length === 3 && ++stalledOpens <= (mode === "third preset direct retry" ? 2 : 3))
+          await new Promise(() => {});
+      }
       if (thirdAttempt && writes.length && Date.now() - committed < 30000)
         throw new DOMException("Bluetooth Device is no longer in range.", "NotFoundError");
       if (cachedOnly && writes.length > requestDevice.mock.calls.length) {
@@ -501,7 +511,64 @@ it.each([
         ? 1
         : 2,
     );
-    if (cachedOnly) {
+    if (thirdPreset) {
+      // Two successful automatic reboots, then both opens on preset 3 stall.
+      await vi.advanceTimersByTimeAsync(334000);
+      expect(useScan.getState().step).toBe("3/4");
+      expect(useScan.getState().paused).toBeDefined();
+      expect(result.current.canRetryBluetooth(conn.id)).toBe(true);
+      const events = useScan.getState().pausedSession!.bluetooth!.at(-1)!.events;
+      const direct = result.current.reselectBluetooth(conn.id, true);
+      expect(useScan.getState().paused).toBeUndefined();
+      expect(useScan.getState().left).toBe(15);
+      expect(requestDevice).not.toHaveBeenCalled();
+      expect(events.some((e) => e.event === "cached-retry")).toBe(true);
+      if (mode === "third preset stuck chooser") {
+        await vi.advanceTimersByTimeAsync(15500);
+        expect(await direct).toBe(false);
+        expect(useScan.getState().paused).toBeDefined();
+        expect(result.current.canRetryBluetooth(conn.id)).toBe(false);
+        const count = open.mock.calls.length;
+        let lateChoice!: (device: BluetoothDevice) => void;
+        requestDevice.mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              lateChoice = resolve;
+            }),
+        );
+        const expired = expect(result.current.reselectBluetooth(conn.id)).rejects.toMatchObject({
+          name: "TimeoutError",
+        });
+        expect(events.at(-1)?.event).toBe("picker-requested");
+        await vi.advanceTimersByTimeAsync(30001);
+        await expired;
+        expect(events.at(-1)?.event).toBe("picker-timeout");
+        expect(useScan.getState().paused).toBeDefined();
+        const controller = new AbortController();
+        requestDevice.mockImplementationOnce(() => new Promise(() => {}));
+        const cancelled = result.current.reselectBluetooth(conn.id, false, controller.signal);
+        controller.abort();
+        await expect(cancelled).rejects.toMatchObject({ name: "AbortError" });
+        expect(events.at(-1)?.event).toBe("picker-cancelled");
+        lateChoice(bt);
+        await vi.advanceTimersByTimeAsync(5);
+        expect(open).toHaveBeenCalledTimes(count);
+        expect(await result.current.reselectBluetooth(conn.id)).toBe(true);
+      } else {
+        expect(await direct).toBe(true);
+      }
+      expect(writes).toHaveLength(3);
+      await vi.advanceTimersByTimeAsync(260000);
+      expect(writes.map((r) => r.modemPreset)).toEqual([...targets, Preset.MEDIUM_FAST]);
+      expect(useScan.getState().latest?.results.map((r) => r.seconds)).toEqual([
+        120, 120, 120, 120,
+      ]);
+      expect(useScan.getState().latest?.restore).toMatchObject({
+        verified: true,
+        observedTx: true,
+      });
+      expect(pending(42)).toBe(false);
+    } else if (cachedOnly) {
       // Four cached handles rejected immediately, then a stalled GATT
       // request while restoring. Do not retry the LoRa writes on selection.
       for (let i = 0; i < 4; i++) {
@@ -595,7 +662,7 @@ it.each([
       expect(useScan.getState().paused).toBeDefined();
       expect(useScan.getState().phase).toBe(restore ? "restore" : "tune");
       const count = open.mock.calls.length;
-      await vi.advanceTimersByTimeAsync(402000);
+      await vi.advanceTimersByTimeAsync(selection ? 1000 : 402000);
       expect(open).toHaveBeenCalledTimes(count);
       if (selection) {
         finish(bt);

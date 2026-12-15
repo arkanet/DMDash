@@ -75,11 +75,52 @@ function Summary({ result: r }: { result: Result }) {
 }
 
 function BluetoothRetry({ id, it }: { id: number; it: boolean }) {
-  const { connections, reselectBluetooth } = useConnections();
+  const { connections, reselectBluetooth, canRetryBluetooth } = useConnections();
   const outOfRange = useScan((s) => s.outOfRange);
   const paused = useScan((s) => !!s.paused);
-  const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [picker, setPicker] = useState<AbortController>();
+  const [failed, setFailed] = useState("");
+  useEffect(() => () => picker?.abort(), [picker]);
+  const direct = paused && canRetryBluetooth(id);
+  async function retry(cached: boolean) {
+    setFailed("");
+    const controller = cached ? undefined : new AbortController();
+    if (controller) setPicker(controller);
+    try {
+      if (!(await reselectBluetooth(id, cached, controller?.signal, () => setPicker(undefined))))
+        setFailed(
+          it
+            ? "Radio non collegata. Scegli la stessa radio Bluetooth o attendi il riaggancio in corso."
+            : "Radio not connected. Select the same Bluetooth radio or wait for reconnection.",
+        );
+    } catch (error) {
+      const name = error instanceof Error ? error.name : "";
+      if (name === "TimeoutError")
+        setFailed(
+          it
+            ? "Nessuna risposta dal selettore Bluetooth in 30 s. Chiudi l’eventuale finestra del browser e riprova."
+            : "No response from the Bluetooth chooser in 30 s. Close the browser chooser if open and retry.",
+        );
+      else if (name === "AbortError" || name === "NotFoundError")
+        setFailed(
+          it ? "Selezione annullata. Puoi riprovare." : "Selection cancelled. You can try again.",
+        );
+      else if (name === "SecurityError" || name === "NotAllowedError")
+        setFailed(
+          it
+            ? "Accesso Bluetooth bloccato. Controlla i permessi del sito."
+            : "Bluetooth blocked. Check site permissions.",
+        );
+      else
+        setFailed(
+          it
+            ? "Selettore Bluetooth non disponibile. Riprova."
+            : "Bluetooth chooser unavailable. Try again.",
+        );
+    } finally {
+      if (controller) setPicker((current) => (current === controller ? undefined : current));
+    }
+  }
   const conn = connections.find((c) => c.id === id);
   if (
     conn?.type !== "bluetooth" ||
@@ -91,47 +132,55 @@ function BluetoothRetry({ id, it }: { id: number; it: boolean }) {
     return null;
   return (
     <div className="space-y-2">
-      <p className="text-sm">
-        {paused
-          ? it
-            ? "Tentativi automatici terminati. Seleziona la stessa radio per continuare da qui. Il tempo di attesa non conta come ascolto."
-            : "Automatic attempts stopped. Select the same radio to continue here. Waiting time is excluded from listening."
-          : outOfRange
-            ? it
-              ? "Il browser non vede la radio. Al termine del riavvio puoi riselezionarla qui. Il tentativo automatico continua."
-              : "The browser cannot see the radio. Once it restarts you can select it here. Automatic retries continue."
-            : it
-              ? "Se il riaggancio si blocca, riseleziona la stessa radio senza ricaricare la pagina."
-              : "If reconnection stalls, reselect the same radio without reloading the page."}
-      </p>
-      <Button
-        disabled={busy}
-        onClick={async () => {
-          setBusy(true);
-          try {
-            setFailed(!(await reselectBluetooth(id)));
-          } catch {
-            setFailed(true);
-          } finally {
-            setBusy(false);
-          }
-        }}
-      >
-        {paused
-          ? it
-            ? "Ricollega e continua"
-            : "Reconnect and continue"
-          : it
-            ? "Riseleziona la radio Bluetooth"
-            : "Reselect Bluetooth radio"}
-      </Button>
-      {failed && (
-        <p role="alert">
-          {it
-            ? "Seleziona la stessa radio. Se la riconnessione è in corso, attendi."
-            : "Select the same radio. If reconnection is in progress, wait."}
-        </p>
+      {picker ? (
+        <>
+          <p role="status" className="text-sm">
+            {it
+              ? "Scegli la stessa radio nella finestra Bluetooth del browser. Attesa massima 30 s."
+              : "Select the same radio in the browser’s Bluetooth chooser. Waiting up to 30 s."}
+          </p>
+          <Button variant="outline" onClick={() => picker.abort()}>
+            {it ? "Annulla attesa" : "Cancel wait"}
+          </Button>
+        </>
+      ) : (
+        <>
+          <p className="text-sm">
+            {direct
+              ? it
+                ? "Riprova il collegamento alla radio già autorizzata per 15 s oppure sceglila nel browser."
+                : "Retry the authorized radio for 15 s or select it in the browser."
+              : paused
+                ? it
+                  ? "Tentativi automatici terminati. Seleziona la stessa radio per continuare da qui. Il tempo di attesa non conta come ascolto."
+                  : "Automatic attempts stopped. Select the same radio to continue here. Waiting time is excluded from listening."
+                : outOfRange
+                  ? it
+                    ? "Il browser non vede la radio. Al termine del riavvio puoi riselezionarla qui. Il tentativo automatico continua."
+                    : "The browser cannot see the radio. Once it restarts you can select it here. Automatic retries continue."
+                  : it
+                    ? "Se il riaggancio si blocca, riseleziona la stessa radio senza ricaricare la pagina."
+                    : "If reconnection stalls, reselect the same radio without reloading the page."}
+          </p>
+          <div className="flex flex-wrap gap-2">
+            {direct && (
+              <Button onClick={() => void retry(true)}>
+                {it ? "Ricollega e continua" : "Reconnect and continue"}
+              </Button>
+            )}
+            <Button variant={direct ? "outline" : "default"} onClick={() => void retry(false)}>
+              {paused && !direct
+                ? it
+                  ? "Ricollega e continua"
+                  : "Reconnect and continue"
+                : it
+                  ? "Riseleziona la radio Bluetooth"
+                  : "Reselect Bluetooth radio"}
+            </Button>
+          </div>
+        </>
       )}
+      {failed && <p role="alert">{failed}</p>}
     </div>
   );
 }

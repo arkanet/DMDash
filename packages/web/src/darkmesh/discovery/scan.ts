@@ -42,6 +42,13 @@ export type BleEvent =
   | "config-stalled"
   | "config-incomplete"
   | "configured"
+  | "picker-requested"
+  | "picker-timeout"
+  | "picker-cancelled"
+  | "picker-blocked"
+  | "picker-failed"
+  | "picker-mismatch"
+  | "cached-retry"
   | "manual"
   | "choice-required"
   | "paused"
@@ -252,7 +259,7 @@ function pauseForBluetooth(session: Session, id: number, record?: (event: BleEve
       publish({
         paused: undefined,
         pausedSession: undefined,
-        left: until ? DISCOVERY_RECONNECT_MS / 1000 : 0,
+        left: until ? Math.max(0, Math.ceil((until - Date.now()) / 1000)) : 0,
       });
       if (until) resolve(until);
       else reject(new ClosedPause(timedOutAt));
