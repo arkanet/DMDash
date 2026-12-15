@@ -20,7 +20,40 @@ export const options = [
   Preset.LONG_MODERATE,
   Preset.LONG_SLOW,
 ];
-export type Session = { start: number; self: number; results: Result[]; stopped: boolean };
+// Include only timings and fixed event codes, never BLE identifiers or payloads.
+export type BleEvent =
+  | "open"
+  | "gatt-ready"
+  | "out-of-range"
+  | "open-timeout"
+  | "open-failed"
+  | "config-started"
+  | "config-stalled"
+  | "config-incomplete"
+  | "configured"
+  | "manual"
+  | "timeout"
+  | "disconnected";
+type BleTrace = {
+  preset: string;
+  phase: "tune" | "restore" | "listen";
+  events: { ms: number; event: BleEvent }[];
+};
+export type Session = {
+  start: number;
+  self: number;
+  results: Result[];
+  stopped: boolean;
+  bluetooth?: BleTrace[];
+};
+function trace(session: Session, phase: BleTrace["phase"], preset: string) {
+  const started = Date.now();
+  const entry: BleTrace = { preset, phase, events: [] };
+  (session.bluetooth ??= []).push(entry);
+  return (event: BleEvent) => {
+    if (entry.events.length < 80) entry.events.push({ ms: Date.now() - started, event });
+  };
+}
 type State = {
   phase: "idle" | "listen" | "tune" | "restore";
   label: string;
@@ -66,7 +99,15 @@ export function pending(id: number) {
 // transport to have actually delivered the identity, CH0 and radio config.
 type Link = NonNullable<Device["connection"]>;
 const snapshots = new WeakMap<Link, { self?: number; primary?: boolean; lora?: boolean }>();
-type ReconnectHandler = (until: number, reboot: boolean) => void | (() => void);
+export function hasRadioSnapshot(link: Link) {
+  const snapshot = snapshots.get(link);
+  return !!(snapshot?.self && snapshot.primary && snapshot.lora);
+}
+type ReconnectHandler = (
+  until: number,
+  reboot: boolean,
+  record: (event: BleEvent) => void,
+) => void | (() => void);
 const handlers = new WeakMap<Link, ReconnectHandler>();
 export function observeRadio(link: Link, reconnect?: ReconnectHandler) {
   if (reconnect) handlers.set(link, reconnect);
@@ -136,7 +177,8 @@ function current(self: number, connectionId: number) {
   if (d.myNodeNum !== self || d.connectionId !== connectionId) throw Error("Radio ID");
   return { device: d, link: d.connection, lora: d.config.lora };
 }
-async function tune(self: number, id: number, goal: Home) {
+async function tune(session: Session, id: number, goal: Home) {
+  const self = session.self;
   const before = current(self, id);
   if (before && unverified.has(before.link)) throw Error("Reconnect required");
   if (!before || !ready(before.device) || before.lora.region !== goal.region)
@@ -162,7 +204,11 @@ async function tune(self: number, id: number, goal: Home) {
   if (current(self, id)?.link !== before.link) throw Error("Radio disconnected");
   markExpectedDeviceReconnect(id, 0, DISCOVERY_RECONNECT_MS);
   const deadline = Date.now() + DISCOVERY_RECONNECT_MS;
-  const cleanup = handlers.get(before.link)?.(deadline, true);
+  const cleanup = handlers.get(before.link)?.(
+    deadline,
+    true,
+    trace(session, restored ? "restore" : "tune", Preset[goal.modemPreset] ?? ""),
+  );
   let failure: unknown;
   void before.link.commitEditSettings().catch((e) => {
     if (!isExpectedRebootDisconnectError(e)) failure = e;
@@ -285,7 +331,7 @@ export function resumable(d: Device) {
       )
     )
       return;
-    return { plan, original, results };
+    return { plan, original, results, bluetooth: previous?.bluetooth };
   } catch {
     return;
   }
@@ -344,6 +390,7 @@ export async function scan(
       if (usesCustomPrimary(start.device) && !allowCustomPrimary) throw Error("Confirm CH0");
       session.start = saved.plan.start;
       session.results = saved.results;
+      if (Array.isArray(saved.bluetooth)) session.bluetooth = saved.bluetooth.slice(-32);
       targets = saved.plan.targets;
       seconds = saved.plan.seconds;
       home = saved.original;
@@ -375,7 +422,7 @@ export async function scan(
         step: targets.length ? `${index + 1}/${plan.length}` : undefined,
       });
       if (home)
-        await tune(self, id, { ...home, modemPreset: preset, channelNum: 0, txEnabled: false });
+        await tune(session, id, { ...home, modemPreset: preset, channelNum: 0, txEnabled: false });
       if (stop) break;
       let radio = current(self, id);
       if (!radio) throw Error("Radio offline");
@@ -395,7 +442,9 @@ export async function scan(
             // Keep the collector, but do not count offline seconds or subscribe
             // to a new transport until the node and RX-only profile are verified.
             const deadline = Date.now() + DISCOVERY_RECONNECT_MS;
-            const cleanup = active ? undefined : handlers.get(radio.link)?.(deadline, false);
+            const cleanup = active
+              ? undefined
+              : handlers.get(radio.link)?.(deadline, false, trace(session, "listen", label));
             if (!active) markExpectedDeviceReconnect(id, 0, DISCOVERY_RECONNECT_MS);
             try {
               while (true) {
@@ -473,7 +522,7 @@ export async function scan(
         }
       }
       try {
-        await tune(self, id, home);
+        await tune(session, id, home);
         localStorage.removeItem(key(self));
         publish({ restored: { self, ...home, manual: !!recover } });
       } catch (e) {
@@ -482,7 +531,7 @@ export async function scan(
     }
     window.removeEventListener("beforeunload", protect);
     session.stopped = stop || !!error;
-    if (session.results.length) {
+    if (session.results.length || (session.bluetooth?.length && !recover)) {
       if (!saveSession(session)) error += " · History unavailable";
       publish({ latest: session });
     }
