@@ -37,6 +37,7 @@ import {
   type Target,
   type VersionChoice,
 } from "./official";
+import { useSerialAccess } from "./useSerialAccess";
 import { maintenance, verifiedTool } from "./maintenance";
 
 const primary =
@@ -169,7 +170,28 @@ export default function WebFlasher() {
       (c) => c.type === "serial" && !["disconnected", "online", "error"].includes(c.status),
     ),
   );
-  const serial = window.isSecureContext && !!navigator.serial;
+  const access = useSerialAccess();
+  const serial = access.state === "ready";
+  const canChoose = access.state === "empty" || access.state === "unknown";
+  // A bootloader can disappear during a write. Never tear down an active
+  // operation, but discard its old handle and approval before any next write.
+  useEffect(() => {
+    if (busy) return;
+    if (!serial && !drive) {
+      setConfirmed(false);
+      setErase("");
+    }
+    if (!port.current) return;
+    if (access.state !== "blocked" && (!access.ports || access.ports.includes(port.current)))
+      return;
+    port.current = undefined;
+    setRadio(undefined);
+    setChip("");
+    setUsbNote("");
+    setMatches([]);
+    setConfirmed(false);
+    setErase("");
+  }, [access.ports, access.state, busy, drive, serial]);
   const usb = serial && !serialBusy;
   const dark = source === "DarkMesh";
   const vh = releases.find((r) => r.version === version);
@@ -337,12 +359,29 @@ export default function WebFlasher() {
     setSearch("");
     setFamily("");
   }
+  function choosePort() {
+    if (!canChoose || serialBusy) return;
+    void run("USB", async () => {
+      const selected = await access.request();
+      port.current = selected;
+      setConfirmed(false);
+      setErase("");
+      setUsbNote(
+        t(
+          "Porta autorizzata. Puoi rilevare il modello o aprire il monitor.",
+          "Port authorized. You can detect the board or open the monitor.",
+        ),
+      );
+    });
+  }
   function find(rom = false) {
+    if (!usb) return;
+    const selected = port.current;
     clearDetection();
     void run("USB", async () => {
       let label = "USB";
       try {
-        const p = await navigator.serial.requestPort();
+        const p = selected ?? (await access.request());
         const ids = p.getInfo?.();
         if (ids?.usbVendorId)
           label +=
@@ -535,6 +574,7 @@ export default function WebFlasher() {
       !confirmed ||
       busy ||
       serialBusy ||
+      (!uf && !usb) ||
       (file.install && erase !== board)
     )
       return;
@@ -547,7 +587,7 @@ export default function WebFlasher() {
       let bootPort: SerialPort | undefined;
       setLog("");
       try {
-        const p = uf ? null : (port.current ?? (await navigator.serial.requestPort()));
+        const p = uf ? null : (port.current ?? (await access.request()));
         modal.current?.showModal();
         setProgress(0);
         if (uf && drive) {
@@ -706,37 +746,76 @@ export default function WebFlasher() {
           <div className={card}>
             <Step number={1} title={t("Scegli la radio", "Choose device")} ok={!!board} />
             <div className="flex flex-wrap gap-2">
-              <button className={primary} disabled={!usb} onClick={() => find()}>
-                <ScanLine size={17} />
-                {t("Rileva via USB", "Auto-detect USB")}
-              </button>
+              {canChoose && (
+                <button className={primary} disabled={serialBusy} onClick={choosePort}>
+                  <Usb size={17} /> {t("Seleziona porta USB", "Select USB port")}
+                </button>
+              )}
+              {serial && (
+                <button className={primary} disabled={!usb} onClick={() => find()}>
+                  <ScanLine size={17} />
+                  {t("Rileva via USB", "Auto-detect USB")}
+                </button>
+              )}
               {picker && (
                 <button className={action} onClick={detectDrive}>
                   <HardDrive size={16} />
                   {t("Rileva unità UF2", "Detect UF2 drive")}
                 </button>
               )}
-              <button className={action} disabled={!usb} onClick={() => find(true)}>
-                <Usb size={16} /> {t("Leggi chip ESP", "Read ESP chip")}
-              </button>
+              {serial && (
+                <button className={action} disabled={!usb} onClick={() => find(true)}>
+                  <Usb size={16} /> {t("Leggi chip ESP", "Read ESP chip")}
+                </button>
+              )}
               {(radio || board || mounted || usbNote) && (
                 <button className={action} onClick={clearDetection}>
                   {t("Cambia radio", "Change device")}
                 </button>
               )}
             </div>
-            {!serial ? (
+            {access.state === "checking" && (
+              <p role="status" className={sub}>
+                {t("Verifica porte USB…", "Checking USB ports…")}
+              </p>
+            )}
+            {access.state === "unavailable" && (
               <p className={sub}>
                 {t(
-                  "Web Serial richiede Chrome o Edge desktop via HTTPS o localhost. Puoi comunque preparare e scaricare i file.",
-                  "Use desktop Chrome or Edge over HTTPS or localhost for Web Serial. Files can still be prepared and downloaded.",
+                  "Web Serial non disponibile. Per la seriale usa un browser compatibile via HTTPS. Puoi comunque preparare e scaricare i file.",
+                  "Web Serial unavailable. Use a compatible browser over HTTPS for serial access. You can still prepare and download files.",
                 )}
               </p>
-            ) : serialBusy ? (
+            )}
+            {access.state === "blocked" && (
+              <p role="alert" className={sub}>
+                {t(
+                  "Accesso seriale bloccato dal browser. Controlla i permessi del sito.",
+                  "Serial access blocked by the browser. Check site permissions.",
+                )}{" "}
+                <button className="underline" onClick={access.retry}>
+                  {t("Riprova", "Retry")}
+                </button>
+              </p>
+            )}
+            {canChoose && !serialBusy && (
+              <p role="status" className={sub}>
+                {access.state === "empty"
+                  ? t(
+                      "Nessuna porta autorizzata disponibile. Collega la radio e seleziona la porta.",
+                      "No authorized port available. Connect the radio and select its port.",
+                    )
+                  : t(
+                      "Impossibile elencare le porte. Prova a selezionare la radio.",
+                      "Could not list ports. Try selecting the radio.",
+                    )}
+              </p>
+            )}
+            {(serial || canChoose) && serialBusy && (
               <p role="alert">
                 {t("Prima disconnetti la radio USB.", "Disconnect the USB device first.")}
               </p>
-            ) : null}
+            )}
             {usbNote && (
               <p role="status" className="break-words rounded-xl bg-[#17191d] p-3 text-[#85d1cf]">
                 {usbNote}
@@ -818,12 +897,14 @@ export default function WebFlasher() {
                 </div>
               </div>
             ) : (
-              <p className={sub}>
-                {t(
-                  "Avvia la radio senza BOOT per rilevare il modello. «Leggi chip ESP» riavvia la scheda senza scrivere sulla flash.",
-                  "Start without BOOT to detect the model. Read ESP chip resets the device without writing flash.",
-                )}
-              </p>
+              serial && (
+                <p className={sub}>
+                  {t(
+                    "Avvia la radio senza BOOT per rilevare il modello. «Leggi chip ESP» riavvia la scheda senza scrivere sulla flash.",
+                    "Start without BOOT to detect the model. Read ESP chip resets the device without writing flash.",
+                  )}
+                </p>
+              )
             )}
           </div>
           <div className={card}>
@@ -964,7 +1045,7 @@ export default function WebFlasher() {
                 </p>
               </details>
             )}
-            {eraseControl}
+            {serial && eraseControl}
             <div className="flex flex-wrap gap-2">
               <button className={primary} onClick={pull} disabled={dark ? !asset : !target || !vh}>
                 <CloudDownload size={17} />
@@ -1103,7 +1184,7 @@ export default function WebFlasher() {
                     )}
                   </p>
                   <div className="flex flex-wrap gap-2">
-                    {file.chip === "nRF52840" && radio && port.current && (
+                    {serial && file.chip === "nRF52840" && radio && port.current && (
                       <button
                         className={action}
                         disabled={!usb}
@@ -1168,20 +1249,22 @@ export default function WebFlasher() {
                   )}
                 </div>
               ) : (
-                <label className="block max-w-60">
-                  USB · baud
-                  <select
-                    className={field}
-                    value={speed}
-                    onChange={(e) => setSpeed(Number(e.target.value))}
-                  >
-                    {[115200, 230400, 460800, 921600].map((n) => (
-                      <option key={n}>{n}</option>
-                    ))}
-                  </select>
-                </label>
+                serial && (
+                  <label className="block max-w-60">
+                    USB · baud
+                    <select
+                      className={field}
+                      value={speed}
+                      onChange={(e) => setSpeed(Number(e.target.value))}
+                    >
+                      {[115200, 230400, 460800, 921600].map((n) => (
+                        <option key={n}>{n}</option>
+                      ))}
+                    </select>
+                  </label>
+                )
               )}
-              {!uf && (
+              {serial && !uf && (
                 <>
                   {eraseControl}
                   <div className="space-y-1 rounded-xl border border-[#45474e] bg-[#191b20] p-3">
@@ -1224,7 +1307,7 @@ export default function WebFlasher() {
                   </label>
                 </>
               )}
-              {file.install && (
+              {serial && file.install && (
                 <label className="block text-red-300">
                   {t(
                     "Cancella tutta la flash, comprese le chiavi. Per confermare digita",
@@ -1239,7 +1322,7 @@ export default function WebFlasher() {
                   />
                 </label>
               )}
-              {(!uf || picker) && (
+              {(uf ? picker : serial) && (
                 <>
                   <label className="flex items-start gap-2">
                     <input
@@ -1322,43 +1405,51 @@ export default function WebFlasher() {
           </p>
         )
       )}
-      <details className={card} ref={terminal}>
-        <summary className="cursor-pointer font-semibold">
-          <Terminal className="mr-2 inline size-5 text-[#85d1cf]" />
-          {t("Monitor seriale", "Serial monitor")} · 115200
-        </summary>
-        <div className="flex flex-wrap gap-2">
-          <button
-            className={action}
-            disabled={!usb || !!busy}
-            onClick={() =>
-              void run("Monitor", async () => {
-                await listen(port.current ?? (await navigator.serial.requestPort()));
-              })
-            }
-          >
-            {t("Apri porta", "Open port")}
-          </button>
-          <button
-            className={action}
-            disabled={busy !== "Monitor"}
-            onClick={() => abort.current?.abort()}
-          >
-            Stop
-          </button>
-          <button className={action} onClick={() => setLog("")}>
-            {t("Pulisci", "Clear")}
-          </button>
-          <button
-            className={action}
-            disabled={!log}
-            onClick={() => save("serial.log", new TextEncoder().encode(log))}
-          >
-            {t("Salva log", "Save log")}
-          </button>
-        </div>
-        <Output log={log} />
-      </details>
+      {(serial || busy === "Monitor" || busy === "Flash" || !!log) && (
+        <details className={card} ref={terminal}>
+          <summary className="cursor-pointer font-semibold">
+            <Terminal className="mr-2 inline size-5 text-[#85d1cf]" />
+            {serial || busy === "Monitor"
+              ? t("Monitor seriale", "Serial monitor") + " · 115200"
+              : t("Registro seriale", "Serial log")}
+          </summary>
+          <div className="flex flex-wrap gap-2">
+            {serial && (
+              <button
+                className={action}
+                disabled={!usb || !!busy}
+                onClick={() =>
+                  void run("Monitor", async () => {
+                    await listen(port.current ?? (await access.request()));
+                  })
+                }
+              >
+                {t("Apri porta", "Open port")}
+              </button>
+            )}
+            {(serial || busy === "Monitor") && (
+              <button
+                className={action}
+                disabled={busy !== "Monitor"}
+                onClick={() => abort.current?.abort()}
+              >
+                Stop
+              </button>
+            )}
+            <button className={action} onClick={() => setLog("")}>
+              {t("Pulisci", "Clear")}
+            </button>
+            <button
+              className={action}
+              disabled={!log}
+              onClick={() => save("serial.log", new TextEncoder().encode(log))}
+            >
+              {t("Salva log", "Save log")}
+            </button>
+          </div>
+          <Output log={log} />
+        </details>
+      )}
       <div className="flex flex-wrap gap-2">
         {[
           ["DarkMesh Firmware", "https://emp3r0r7.github.io/DarkMesh-Firmware/"],
