@@ -43,6 +43,9 @@ export type BleEvent =
   | "config-incomplete"
   | "configured"
   | "picker-requested"
+  | "picker-dismissed"
+  | "open-interrupted"
+  | "page-reload"
   | "picker-timeout"
   | "picker-cancelled"
   | "picker-blocked"
@@ -79,8 +82,8 @@ function trace(session: Session, phase: BleTrace["phase"], preset: string) {
   const entry: BleTrace = { preset, phase, events: [] };
   (session.bluetooth ??= []).push(entry);
   function record(event: BleEvent) {
-    if (event === "choice-required" || event === "manual")
-      record.requiresChoice = event === "choice-required";
+    if (event === "choice-required" || event === "picker-requested") record.requiresChoice = true;
+    if (event === "manual" || event === "cached-retry") record.requiresChoice = false;
     if (entry.events.length === 80) entry.events.splice(1, 1);
     entry.events.push({ ms: Date.now() - started, event });
     if (event === "out-of-range" || event === "advertisement" || event === "gatt-ready")
@@ -343,6 +346,51 @@ function saveSession(session: Session) {
     );
     return true;
   } catch {
+    return false;
+  }
+}
+
+function protect(e: BeforeUnloadEvent) {
+  e.preventDefault();
+  e.returnValue = true;
+}
+
+// The new document must ask for a fresh click. Store only a pointer to a
+// verified local checkpoint, never a permission to change radio settings.
+const reloadKey = "darkmesh.discovery.reconnect";
+export function savedDiscoveryReconnect() {
+  try {
+    const { id, self, start } = JSON.parse(sessionStorage.getItem(reloadKey) ?? "null");
+    if (!Number.isSafeInteger(id) || !Number.isSafeInteger(self) || !Number.isSafeInteger(start))
+      return;
+    const saved: Backup = JSON.parse(localStorage.getItem(key(self)) ?? "null");
+    if ((saved.plan?.start ?? saved.sessionStart) !== start) return;
+    return { id: Number(id), self: Number(self) };
+  } catch {
+    return;
+  }
+}
+
+export function reloadDiscovery(navigate = () => window.location.replace("/connections")) {
+  const { waiting, paused, pausedSession: session } = useScan.getState();
+  if (!paused || !session || !waiting?.record || waiting.self !== session.self) return false;
+  try {
+    const { id, self } = waiting;
+    const saved: Backup = JSON.parse(localStorage.getItem(key(self)) ?? "null");
+    const start = saved.plan?.start ?? saved.sessionStart;
+    const manual = !!session.restore && !session.results.length;
+    if (!Number.isSafeInteger(start) || (!manual && start !== session.start)) return false;
+    if (saved.plan && (saved.plan.self !== self || saved.plan.next !== session.results.length))
+      return false;
+    waiting.record("page-reload");
+    if (!manual && !saveSession({ ...session, stopped: true })) return false;
+    sessionStorage.setItem(reloadKey, JSON.stringify({ id, self, start }));
+    if (savedDiscoveryReconnect()?.id !== id) return false;
+    window.removeEventListener("beforeunload", protect);
+    navigate();
+    return true;
+  } catch {
+    window.addEventListener("beforeunload", protect);
     return false;
   }
 }
@@ -649,10 +697,6 @@ async function runScan(
   lateTx = undefined;
   let recoveryStart: number | undefined;
   const session: Session = { self, start: Date.now(), results: [], stopped: false };
-  const protect = (e: BeforeUnloadEvent) => {
-    e.preventDefault();
-    e.returnValue = true;
-  };
   let home: Home | undefined;
   let error = "";
   stop = false;
@@ -758,7 +802,8 @@ async function runScan(
                   since = Date.now();
                   break;
                 }
-                if (Date.now() >= deadline) deadline = await pauseForBluetooth(session, id, record);
+                if (record?.requiresChoice || Date.now() >= deadline)
+                  deadline = await pauseForBluetooth(session, id, record);
                 publish({
                   phase: "tune",
                   waiting: { id, self, record },

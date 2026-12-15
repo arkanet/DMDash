@@ -7,6 +7,9 @@ import {
   useScan,
   verifyLateRestore,
   historyKey,
+  reloadDiscovery,
+  savedDiscoveryReconnect,
+  resumable,
 } from "@app/darkmesh/discovery/scan";
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
@@ -204,6 +207,7 @@ it.each([
   "permanent range error",
   "resume after timeout",
   "chooser crosses timeout",
+  "chooser interrupts pending open",
   "third preset direct retry",
   "third preset stuck chooser",
   "late restore picker",
@@ -394,6 +398,12 @@ it.each([
   const open = vi
     .spyOn(TransportWebBluetooth, "createFromDevice")
     .mockImplementation(async (device) => {
+      if (
+        mode === "chooser interrupts pending open" &&
+        writes.length === 2 &&
+        !requestDevice.mock.calls.length
+      )
+        await new Promise(() => {});
       if (thirdPreset && writes.length > 0) {
         if (writes.length < 3)
           await new Promise((resolve) => setTimeout(resolve, writes.length === 1 ? 22244 : 20659));
@@ -511,7 +521,81 @@ it.each([
         ? 1
         : 2,
     );
-    if (thirdPreset) {
+    if (mode === "chooser interrupts pending open") {
+      await vi.advanceTimersByTimeAsync(136000);
+      const pendingOpen = open.mock.calls.at(-1)![1]!;
+      expect(pendingOpen.aborted).toBe(false);
+      const controller = new AbortController();
+      let lateChoice!: (device: BluetoothDevice) => void;
+      requestDevice.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            expect(pendingOpen.aborted).toBe(true);
+            lateChoice = resolve;
+          }),
+      );
+      const choice = result.current.reselectBluetooth(conn.id, false, controller.signal);
+      expect(requestDevice).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(useScan.getState().paused).toBeDefined();
+      controller.abort();
+      await expect(choice).rejects.toMatchObject({ name: "AbortError" });
+      const count = open.mock.calls.length;
+      lateChoice(bt);
+      await vi.advanceTimersByTimeAsync(80000);
+      expect(open).toHaveBeenCalledTimes(count);
+      expect(writes).toHaveLength(2);
+      const navigate = vi.fn();
+      expect(reloadDiscovery(navigate)).toBe(true);
+      expect(navigate).toHaveBeenCalledOnce();
+      expect(savedDiscoveryReconnect()).toEqual({ id: conn.id, self: 42 });
+      const checkpoint = JSON.parse(localStorage.getItem(historyKey(42))!)[0];
+      expect(checkpoint.results).toHaveLength(1);
+      expect(checkpoint.bluetooth.at(-1).events.map((e: { event: string }) => e.event)).toEqual(
+        expect.arrayContaining([
+          "open-interrupted",
+          "picker-requested",
+          "paused",
+          "picker-dismissed",
+          "page-reload",
+        ]),
+      );
+      cancel();
+      await vi.advanceTimersByTimeAsync(1000);
+      await task;
+      requestDevice.mockImplementationOnce(() => new Promise(() => {}));
+      const noPicker = result.current.connect(conn.id, {
+        allowPrompt: true,
+        discoveryPicker: true,
+      });
+      await vi.advanceTimersByTimeAsync(30001);
+      expect(await noPicker).toBe(false);
+      expect(saved().status).toBe("error");
+      requestDevice.mockResolvedValueOnce({ id: "unrelated" });
+      expect(
+        await result.current.connect(conn.id, { allowPrompt: true, discoveryPicker: true }),
+      ).toBe(false);
+      expect(open).toHaveBeenCalledTimes(count);
+      expect(
+        await result.current.connect(conn.id, { allowPrompt: true, discoveryPicker: true }),
+      ).toBe(true);
+      await vi.advanceTimersByTimeAsync(1000);
+      const plan = resumable(device())!.plan;
+      expect(plan.next).toBe(1);
+      const resumed = scan(device(), [], 0, { resume: plan });
+      await vi.advanceTimersByTimeAsync(480000);
+      await resumed;
+      expect(writes.map((r) => r.modemPreset)).toEqual([...targets, Preset.MEDIUM_FAST]);
+      expect(useScan.getState().latest?.results.map((r) => r.seconds)).toEqual([
+        120, 120, 120, 120,
+      ]);
+      expect(useScan.getState().latest?.restore).toMatchObject({
+        verified: true,
+        observedTx: true,
+      });
+      expect(savedDiscoveryReconnect()).toBeUndefined();
+      sessionStorage.clear();
+    } else if (thirdPreset) {
       // Two successful automatic reboots, then both opens on preset 3 stall.
       await vi.advanceTimersByTimeAsync(334000);
       expect(useScan.getState().step).toBe("3/4");
@@ -549,7 +633,7 @@ it.each([
         const cancelled = result.current.reselectBluetooth(conn.id, false, controller.signal);
         controller.abort();
         await expect(cancelled).rejects.toMatchObject({ name: "AbortError" });
-        expect(events.at(-1)?.event).toBe("picker-cancelled");
+        expect(events.at(-1)?.event).toBe("picker-dismissed");
         lateChoice(bt);
         await vi.advanceTimersByTimeAsync(5);
         expect(open).toHaveBeenCalledTimes(count);
@@ -683,7 +767,12 @@ it.each([
       expect(writes.map((r) => r.modemPreset)).toEqual([...targets, Preset.MEDIUM_FAST]);
       expect(latest.restore).toMatchObject({ verified: true, observedTx: true });
       expect(latest.bluetooth?.[n - 1]?.events.map((e) => e.event)).toEqual(
-        expect.arrayContaining(["timeout", "paused", "manual", "configured"]),
+        expect.arrayContaining([
+          selection ? "picker-requested" : "timeout",
+          "paused",
+          "manual",
+          "configured",
+        ]),
       );
       expect(latest.stopped).toBe(false);
       expect(pending(42)).toBe(false);

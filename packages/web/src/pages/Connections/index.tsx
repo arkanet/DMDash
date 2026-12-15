@@ -1,3 +1,4 @@
+import { savedDiscoveryReconnect } from "@app/darkmesh/discovery/scan";
 import { TimeAgo } from "@app/components/generic/TimeAgo";
 import LanguageSwitcher from "@app/components/LanguageSwitcher";
 import { ConnectionStatusBadge } from "@app/components/PageComponents/Connections/ConnectionStatusBadge";
@@ -115,7 +116,17 @@ export const Connections = () => {
   const isURLHTTPS = useMemo(() => location.protocol === "https:", []);
   const nativeAppShell = isNativeAppShell();
   const showWebClientActions = !NATIVE_APP_BUILD && !nativeAppShell;
-  const { t } = useTranslation("connections");
+  const { t, i18n } = useTranslation("connections");
+  const [recovery] = useState(savedDiscoveryReconnect);
+  const [choosing, setChoosing] = useState(false);
+  const [retryError, setRetryError] = useState(false);
+  const target =
+    recovery &&
+    connections.find(
+      (c) =>
+        c.id === recovery.id && c.type === "bluetooth" && c.deviceId && c.transport !== "native",
+    );
+  const it = i18n.language.startsWith("it");
   const [permitted, setPermitted] = useState<BluetoothDevice[]>([]);
   useEffect(() => {
     if (!showWebClientActions || !("bluetooth" in navigator)) return;
@@ -156,14 +167,20 @@ export const Connections = () => {
 
     if (pendingNavigationConnectionPhase === "configured") {
       setPendingNavigationConnectionId(null);
-      navigate({ to: "/map" });
+      navigate({ to: pendingNavigationConnectionId === target?.id ? "/dashboard" : "/map" });
       return;
     }
 
     if (pendingConnection.status === "error" || pendingConnection.status === "disconnected") {
       setPendingNavigationConnectionId(null);
     }
-  }, [connections, navigate, pendingNavigationConnectionId, pendingNavigationConnectionPhase]);
+  }, [
+    connections,
+    navigate,
+    pendingNavigationConnectionId,
+    pendingNavigationConnectionPhase,
+    target?.id,
+  ]);
 
   const sorted = useMemo(() => {
     const term = query.trim().toLowerCase();
@@ -264,6 +281,47 @@ export const Connections = () => {
             <span className="max-sm:hidden">{t("button.addConnection")}</span>
           </button>
         </div>
+        {recovery && target && target.status !== "configured" && (
+          <section className="space-y-2 rounded-xl border border-teal-500 p-4">
+            <h2 className="font-semibold">
+              Local Mesh Discovery · !{recovery.self.toString(16)} · {target.name}
+            </h2>
+            <p>
+              {it
+                ? "Scegli la stessa radio. Dopo la verifica del nodo potrai riprendere la scansione o ripristinare LoRa."
+                : "Select the same radio. Once verified you can resume the scan or restore LoRa."}
+            </p>
+            <Button
+              disabled={choosing || pendingNavigationConnectionId === target.id}
+              onClick={async () => {
+                setChoosing(true);
+                setRetryError(false);
+                try {
+                  const ok = await connect(target.id, { allowPrompt: true, discoveryPicker: true });
+                  if (ok) setPendingNavigationConnectionId(target.id);
+                  else setRetryError(true);
+                } finally {
+                  setChoosing(false);
+                }
+              }}
+            >
+              {choosing || pendingNavigationConnectionId === target.id
+                ? it
+                  ? "Connessione in corso…"
+                  : "Connecting…"
+                : it
+                  ? "Scegli radio Bluetooth"
+                  : "Choose Bluetooth radio"}
+            </Button>
+            {retryError && (
+              <p role="alert">
+                {it
+                  ? "Connessione non riuscita. Riprova con la stessa radio."
+                  : "Connection failed. Retry with the same radio."}
+              </p>
+            )}
+          </section>
+        )}
         {available.length > 0 && (
           <details className="rounded-xl border border-[#393b43] bg-[#212329] p-4 text-sm">
             <summary className="cursor-pointer">

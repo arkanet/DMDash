@@ -10,6 +10,7 @@ import { rank, type Result } from "./collect";
 import {
   cancel,
   historyKey,
+  reloadDiscovery,
   bluetoothWatchSupport,
   expectedTx,
   matches,
@@ -80,6 +81,7 @@ function BluetoothRetry({ id, it }: { id: number; it: boolean }) {
   const paused = useScan((s) => !!s.paused);
   const [picker, setPicker] = useState<AbortController>();
   const [failed, setFailed] = useState("");
+  const [needsReload, setNeedsReload] = useState(false);
   useEffect(() => () => picker?.abort(), [picker]);
   const direct = paused && canRetryBluetooth(id);
   async function retry(cached: boolean) {
@@ -95,11 +97,18 @@ function BluetoothRetry({ id, it }: { id: number; it: boolean }) {
         );
     } catch (error) {
       const name = error instanceof Error ? error.name : "";
-      if (name === "TimeoutError")
+      if (name === "TimeoutError" || controller?.signal.aborted) setNeedsReload(true);
+      if (controller?.signal.aborted)
         setFailed(
           it
-            ? "Nessuna risposta dal selettore Bluetooth in 30 s. Chiudi l’eventuale finestra del browser e riprova."
-            : "No response from the Bluetooth chooser in 30 s. Close the browser chooser if open and retry.",
+            ? "Attesa interrotta. Se la finestra non è apparsa, ricarica e ricollega la radio."
+            : "Wait stopped. If the chooser did not appear, reload and reconnect.",
+        );
+      else if (name === "TimeoutError")
+        setFailed(
+          it
+            ? "Nessuna risposta dal selettore Bluetooth in 30 s. Chiudi l’eventuale finestra del browser e usa «Ricarica e ricollega»."
+            : "No response from the Bluetooth chooser in 30 s. Close the browser chooser if open and use Reload and reconnect.",
         );
       else if (name === "AbortError" || name === "NotFoundError")
         setFailed(
@@ -136,14 +145,21 @@ function BluetoothRetry({ id, it }: { id: number; it: boolean }) {
         <>
           <p role="status" className="text-sm">
             {it
-              ? "Scegli la stessa radio nella finestra Bluetooth del browser. Attesa massima 30 s."
+              ? "Richiesta inviata al browser. Se compare il selettore Bluetooth, scegli la stessa radio entro 30 s."
               : "Select the same radio in the browser’s Bluetooth chooser. Waiting up to 30 s."}
           </p>
-          <Button variant="outline" onClick={() => picker.abort()}>
+          <Button
+            variant="outline"
+            onClick={() => {
+              picker.abort();
+              setPicker(undefined);
+              setNeedsReload(true);
+            }}
+          >
             {it ? "Annulla attesa" : "Cancel wait"}
           </Button>
         </>
-      ) : (
+      ) : needsReload ? null : (
         <>
           <p className="text-sm">
             {direct
@@ -156,11 +172,11 @@ function BluetoothRetry({ id, it }: { id: number; it: boolean }) {
                   : "Automatic attempts stopped. Select the same radio to continue here. Waiting time is excluded from listening."
                 : outOfRange
                   ? it
-                    ? "Il browser non vede la radio. Al termine del riavvio puoi riselezionarla qui. Il tentativo automatico continua."
-                    : "The browser cannot see the radio. Once it restarts you can select it here. Automatic retries continue."
+                    ? "Il browser non vede la radio. Riselezionarla interrompe il tentativo automatico."
+                    : "The browser cannot see the radio. Reselecting it stops automatic retries."
                   : it
-                    ? "Se il riaggancio si blocca, riseleziona la stessa radio senza ricaricare la pagina."
-                    : "If reconnection stalls, reselect the same radio without reloading the page."}
+                    ? "Per fermare il tentativo automatico, riseleziona la stessa radio."
+                    : "Reselect the same radio to stop the automatic attempt."}
           </p>
           <div className="flex flex-wrap gap-2">
             {direct && (
@@ -181,6 +197,29 @@ function BluetoothRetry({ id, it }: { id: number; it: boolean }) {
         </>
       )}
       {failed && <p role="alert">{failed}</p>}
+      {paused && (
+        <div className="space-y-2 border-t border-zinc-600 pt-3">
+          <p className="text-sm">
+            {it
+              ? "Se il selettore non appare, ricarica la pagina. I preset completati restano salvati. In Connessioni scegli la stessa radio."
+              : "If the chooser does not appear, reload the page. Completed presets are saved. Select the same radio in Connections."}
+          </p>
+          <Button
+            variant={needsReload ? "default" : "outline"}
+            onClick={() => {
+              picker?.abort();
+              if (!reloadDiscovery())
+                setFailed(
+                  it
+                    ? "Impossibile verificare il salvataggio. La pagina resta aperta."
+                    : "Cannot verify the checkpoint. This page will stay open.",
+                );
+            }}
+          >
+            {it ? "Ricarica e ricollega" : "Reload and reconnect"}
+          </Button>
+        </div>
+      )}
     </div>
   );
 }

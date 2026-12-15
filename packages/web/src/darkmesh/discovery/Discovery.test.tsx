@@ -178,24 +178,6 @@ it.each(["tune", "restore"] as const)(
         expect.any(Function),
       );
       expect(screen.getByRole("alert")).toBeVisible();
-      reconnect.mockImplementationOnce(
-        (_id, _cached, signal) =>
-          new Promise((_, reject) =>
-            signal.addEventListener("abort", () =>
-              reject(new DOMException("cancelled", "AbortError")),
-            ),
-          ),
-      );
-      fireEvent.click(screen.getByRole("button", { name: "Reconnect and continue" }));
-      expect(screen.getByText(/Waiting up to 30 s/)).toBeVisible();
-      await act(async () => fireEvent.click(screen.getByRole("button", { name: "Cancel wait" })));
-      expect(screen.getByRole("alert")).toHaveTextContent(/Selection cancelled/);
-      expect(screen.getByRole("button", { name: "Reconnect and continue" })).toBeEnabled();
-      reconnect.mockRejectedValueOnce(new DOMException("timeout", "TimeoutError"));
-      await act(async () =>
-        fireEvent.click(screen.getByRole("button", { name: "Reconnect and continue" })),
-      );
-      expect(screen.getByRole("alert")).toHaveTextContent(/No response/);
       canRetry.mockReturnValue(true);
       view.rerender(<ScanProgress />);
       expect(screen.getByRole("button", { name: "Reselect Bluetooth radio" })).toBeEnabled();
@@ -205,6 +187,30 @@ it.each(["tune", "restore"] as const)(
       );
       expect(reconnect).toHaveBeenLastCalledWith(7, true, undefined, expect.any(Function));
       canRetry.mockReturnValue(false);
+      view.rerender(<ScanProgress />);
+      if (phase === "tune") {
+        reconnect.mockImplementationOnce(
+          (_id, _cached, signal) =>
+            new Promise((_, reject) =>
+              signal.addEventListener("abort", () =>
+                reject(new DOMException("cancelled", "AbortError")),
+              ),
+            ),
+        );
+        fireEvent.click(screen.getByRole("button", { name: "Reconnect and continue" }));
+        expect(screen.getByText(/Waiting up to 30 s/)).toBeVisible();
+        await act(async () => fireEvent.click(screen.getByRole("button", { name: "Cancel wait" })));
+        expect(screen.getByRole("alert")).toHaveTextContent(/Wait stopped/);
+      } else {
+        reconnect.mockRejectedValueOnce(new DOMException("timeout", "TimeoutError"));
+        await act(async () =>
+          fireEvent.click(screen.getByRole("button", { name: "Reconnect and continue" })),
+        );
+        expect(screen.getByRole("alert")).toHaveTextContent(/No response/);
+      }
+      expect(screen.queryByRole("button", { name: "Reconnect and continue" })).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Reload and reconnect" }));
+      expect(screen.getByRole("alert")).toHaveTextContent(/Cannot verify the checkpoint/);
       expect(screen.getByRole("alert")).toBeVisible();
       expect(paused).not.toHaveBeenCalled();
       fireEvent.click(screen.getByRole("button", { name: "Close and keep backup" }));
