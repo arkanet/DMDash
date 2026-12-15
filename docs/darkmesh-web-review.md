@@ -93,6 +93,18 @@ La [variante DarkMesh](https://github.com/emp3r0r7/DarkMesh-Firmware/blob/287116
 
 Con il valore 36, il flasher riconosce la T096 solo quando la radio dichiara esattamente `heltec-mesh-node-t096`. Il solo codice USB `239a:4405` è comune a più modelli. Prima del DFU il flasher ricontrolla numero del nodo, target e ID effettivo. Il volume UF2 `Heltec-T096-v1` viene distinto da quello della T114. [Illustrazione della T096](https://github.com/meshtastic/web-flasher/blob/c6e0b6df23cbfed46dd8a8633aa5ef82a42f9cc7/public/img/devices/heltec-t096.svg) da Meshtastic Web Flasher, GPL-3.0.
 
+#### Riavvio dopo la copia UF2
+
+Se il volume sembra sparire durante la scrittura o la chiusura del file, il flasher prova a rileggere `INFO_UF2.TXT`. Se anche questa lettura segnala la perdita del volume, compare un avviso arancione. Il registro conserva l’errore originale e la fase della copia. Il flasher evita di ripetere la scrittura.
+
+Dopo il riavvio, usa **Rileva via USB** o controlla sulla radio la versione indicata nell’avviso. È quella attesa in base al nome del file UF2. Se coincide, non serve ripetere il flash.
+
+![Avviso su desktop](darkmesh-web/uf2-reboot.png)
+
+![Avviso su mobile a 390 px](darkmesh-web/uf2-reboot390.png)
+
+Se l’unità risponde ancora, l’errore resta rosso. Lo stesso vale per permessi negati, spazio insufficiente ed errori precedenti alla scrittura.
+
 ### Heltec V4 · ESP32-S3
 
 | Erase device e conferme | Registro durante la scrittura simulata |
@@ -131,7 +143,7 @@ Il catalogo visualizza il nome atteso prima del download. Per un file locale, tr
 | --- | --- | --- |
 | Rilevamento USB | Fino a quattro richieste in 10 secondi, lettura dei pacchetti frammentati, target PlatformIO, modello e versione. Ricontrollo della radio prima di DFU e flash sulla porta rilevata | Il rilevamento del modello richiede il protocollo DarkMesh o Meshtastic. Per gli ESP è disponibile anche la lettura del chip. Le varianti ambigue richiedono scelta manuale. Gli ID 33 e 128 da soli non autorizzano la selezione automatica |
 | Unità UF2 | Lettura di `INFO_UF2.TXT`, Board-ID, versione e SoftDevice quando presenti. Ricontrollo prima della copia | Alcuni volumi condividono l'ID. Confermare sempre la variante. Se il browser non offre la scelta della cartella, scaricare il file e copiarlo manualmente |
-| nRF52840 | DFU su richiesta dopo il rilevamento seriale, oppure doppio RESET. Copia diretta o download UF2 | La disconnessione durante la chiusura del volume richiede verifica dopo il riavvio |
+| nRF52840 | DFU su richiesta dopo il rilevamento seriale, oppure doppio RESET. Copia diretta o download UF2 | Se il volume scompare durante la scrittura o la chiusura, verificare la versione dopo il riavvio |
 | Manutenzione UF2 | Download separato delle immagini erase e bootloader disponibili nel manifest, con confronto SHA-256 | Nessuna applicazione automatica delle immagini di manutenzione |
 | ESP32, S2, S3, C3 e C6 | Scelta baud, aggiornamento con controllo chip e partizione, avanzamento, SHA-256 tramite rilettura oppure MD5 sul chip, reset automatico | La sola corrispondenza del chip non identifica la revisione della scheda |
 | Installazione completa ESP32 | Erase device con ZIP DarkMesh verificato (factory e LittleFS) oppure manifest Meshtastic (factory, OTA e filesystem). Richiede conferma e digitazione del target | Cancella configurazione e chiavi. Per DarkMesh la partizione OTA secondaria resta vuota |
@@ -144,16 +156,17 @@ Riferimenti tecnici [DarkMesh Firmware 2.7.26-darkmesh](https://github.com/emp3r
 
 | Prova | Esito |
 | --- | --- |
-| Workspace | 544 test superati in 75 file. Lint, formato, TypeScript e build PWA superati |
+| Workspace | 552 test superati in 75 file. Lint, formato, TypeScript e build PWA superati |
 | Chromium | Home verificata a 320, 360, 375, 390, 430, 640, 768, 1024 e 1280 px. Verificati collegamento iOS, larghezza MAPS, filtri, trascinamento BIN e ZIP, preparazione firmware, rilevamento seriale XIAO e Heltec V4, ritentativo dopo avvio lento, conferme di cancellazione, log e riapertura seriale, comando DFU e copia RAK4631 con periferiche simulate |
 | Cataloghi in Chromium | Con le risposte delle API hardware e versioni salvate per la prova, verificato il passaggio da DarkMesh a Meshtastic e ritorno. Il proxy ha scaricato i manifest reali con 125 varianti per 2.7.26.54e0d8d e 157 per 2.8.3.65961e2. Per 2.7.15.567b8ea il manifest ha restituito HTTP 404 e il selettore ha mantenuto 122 modelli dal registro. Preparati i file reali per Heltec V4 (aggiornamento e installazione completa), RAK4631 e Pico senza scrivere sulle radio |
-| Heltec T096 simulata | Chromium con seriale e volume UF2 simulati. Rilevamento con ID 36, richiesta DFU, controllo del volume, preparazione dei file reali DarkMesh 2.7.26.2871161 e Meshtastic 2.7.26.54e0d8d. Resta da verificare la radio fisica |
+| Heltec T096 simulata | Chromium con seriale e volume UF2 simulati. Rilevamento con ID 36, richiesta DFU, controllo del volume, preparazione dei file reali DarkMesh 2.7.26.2871161 e Meshtastic 2.7.26.54e0d8d. Verificati anche la perdita del volume durante scrittura e chiusura, il caso con volume ancora leggibile, lo spazio esaurito e la copia riuscita |
+| Heltec T096 fisica | Il 15 dicembre 2026 l’utente ha confermato la versione attesa sulla radio dopo il riavvio con avviso di espulsione. La prova precede la modifica del messaggio |
 | Heltec V4 simulata a 921600 baud | Tre percorsi verificati in Chromium con lo ZIP reale. Installazione completa con SHA-256, installazione completa con MD5 e aggiornamento con errore simulato `No serial data received.` durante la rilettura. In tutti e tre i casi risultano il comando di reset e la riapertura del monitor. Nel terzo compare l’avviso di verifica incompleta |
 | PWA in Chromium | Nella build di produzione locale un solo manifest e service worker attivo. Nelle build di preview Vercel la PWA è disattivata per evitare i reindirizzamenti alla pagina di autenticazione |
 | Preview Vercel | Risposte HTTP 200 ZIP per Heltec V4, RAK4631 e XIAO nRF52840 Kit, release DarkMesh v2.7.26.2871161 |
 | Controllo separato delle immagini hardware | `node scripts/check-device-images.mjs --strict` rimane rosso. Con le medesime sorgenti, mancano 87 associazioni contro 89 su main. Restano 15 differenze fra enum locali e firmware. Le 63 associazioni esistenti puntano a file presenti |
 | Connessioni e canali | Con profili simulati, verificati ricerca, filtro USB, cambio vista, disconnessione senza rimozione e indirizzo precompilato. QR centrati e decodificati in Chromium a 320, 360, 390, 430 e 1280 px. URL confrontati con quelli mostrati nell’interfaccia |
 | Heltec V4 fisica | Il 14 dicembre 2026 l’utente ha confermato il comportamento previsto per tutte le combinazioni delle opzioni di flash e il riavvio autonomo della scheda |
-| Prove fisiche rimanenti | Connessioni BLE e USB con il nuovo menu, ripristino Discovery, DFU e copia UF2 su hardware compatibile, controllo versione e regressione delle funzioni DarkMesh. Build iOS nativa non eseguita |
+| Prove fisiche rimanenti | Connessioni BLE e USB con il nuovo menu, ripristino Discovery, nuovo avviso sulla T096, DFU e copia UF2 sulle altre schede compatibili, controllo versione e regressione delle funzioni DarkMesh. Build iOS nativa non eseguita |
 
 Per il controllo immagini sono stati usati i riferimenti previsti dallo script, DarkMesh 1838541 e 2a1f319 e Meshtastic ca22ccb. Il workflow GitHub di validazione esclude le bozze. Lasciare la PR in bozza fino alla revisione.

@@ -9,6 +9,7 @@ import {
   HardDrive,
   ScanLine,
   Terminal,
+  TriangleAlert,
   Usb,
   ExternalLink,
 } from "lucide-react";
@@ -99,7 +100,7 @@ export default function WebFlasher() {
   const [from, setFrom] = useState("");
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
-  const [status, setStatus] = useState("");
+  const [status, setStatus] = useState<string | { uf2Version: string }>("");
   const [pr, setPr] = useState("");
   const [readback, setReadback] = useState(true);
   const [clean, setClean] = useState(false);
@@ -546,25 +547,31 @@ export default function WebFlasher() {
       let bootPort: SerialPort | undefined;
       setLog("");
       try {
-        const uf = isUf2(file.chip);
         const p = uf ? null : (port.current ?? (await navigator.serial.requestPort()));
         modal.current?.showModal();
         setProgress(0);
         if (uf && drive) {
-          const ok = await writeDrive(drive, file);
-          setStatus(
-            ok
-              ? t(
-                  "UF2 copiato. Verifica la versione dopo il riavvio.",
-                  "UF2 copied. Verify firmware after reboot.",
-                )
-              : t(
-                  "Unità disconnessa durante la chiusura. Verifica l’esito sulla radio.",
-                  "Drive disconnected during close. Check the device.",
-                ),
-          );
+          // A handle to a rebooted volume must not be used for a second copy.
           setDrive(undefined);
           setMounted(undefined);
+          const outcome = await writeDrive(drive, file);
+          port.current = undefined;
+          setRadio(undefined);
+          setUsbNote("");
+          setMatches([]);
+          if (outcome.state === "disconnected") {
+            append("UF2 · " + outcome.phase + " · " + String(outcome.error) + "\n");
+            setStatus({
+              uf2Version: file.name.slice(("firmware-" + file.target + "-").length, -4),
+            });
+          } else {
+            setStatus(
+              t(
+                "UF2 copiato. Verifica la versione dopo il riavvio.",
+                "UF2 copied. Verify firmware after reboot.",
+              ),
+            );
+          }
         } else if (p) {
           append(file.target + " · " + speed + " baud\n");
           if (radio) {
@@ -597,7 +604,17 @@ export default function WebFlasher() {
         }
       } catch (e) {
         append("\n" + String(e) + "\n");
-        throw e;
+        if (uf && e instanceof DOMException) {
+          setError(
+            t(
+              "Copia UF2 non riuscita. Controlla l’unità e i permessi, poi selezionala di nuovo.",
+              "UF2 copy failed. Check the drive and permissions, then select the drive again.",
+            ) +
+              " (" +
+              e.name +
+              ")",
+          );
+        } else throw e;
       } finally {
         modal.current?.close();
         if (!isUf2(file.chip)) showTerminal();
@@ -1276,10 +1293,34 @@ export default function WebFlasher() {
           {error}
         </p>
       )}
-      {status && (
-        <p role="status" className={accent}>
-          {status}
-        </p>
+      {typeof status === "object" ? (
+        <div
+          role="status"
+          className="flex items-start gap-3 rounded-xl border border-orange-400/40 bg-orange-950/60 p-4 text-orange-200"
+        >
+          <TriangleAlert aria-hidden="true" className="size-5 shrink-0 text-orange-400" />
+          <div className="min-w-0 space-y-1">
+            <strong>
+              {t(
+                "Unità UF2 disconnessa · Esito da verificare",
+                "UF2 drive disconnected · Verification needed",
+              )}
+            </strong>
+            <p className="break-words">
+              {t(
+                "La radio potrebbe essersi riavviata durante la copia. Prima di riprovare, controlla con «Rileva via USB» o sulla radio che la versione sia",
+                "The radio may have restarted during the copy. Before retrying, use “Auto-detect USB” or check the radio for version",
+              )}{" "}
+              <strong>{status.uf2Version}</strong>.
+            </p>
+          </div>
+        </div>
+      ) : (
+        status && (
+          <p role="status" className={accent}>
+            {status}
+          </p>
+        )
       )}
       <details className={card} ref={terminal}>
         <summary className="cursor-pointer font-semibold">

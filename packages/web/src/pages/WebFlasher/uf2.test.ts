@@ -79,22 +79,77 @@ describe("UF2 applications", () => {
     checkDrive(driveInfo("Board-ID: RPI-RP2"), pico);
     expect(() => checkDrive(driveInfo(info), pico)).toThrow();
   });
-  it("rechecks the drive before creating any file and distinguishes a reset during close", async () => {
-    const write = vi.fn(),
-      close = vi.fn().mockRejectedValueOnce(Error("ejected"));
-    const file = await inspectUf2(name, sample());
+  function mockDrive() {
+    const writer = {
+      write: vi.fn(async () => {}),
+      close: vi.fn(async () => {}),
+      abort: vi.fn(async () => {}),
+    };
+    const read = vi.fn(async () => info);
+    const open = vi.fn(async () => writer);
     const handle = {
       getFileHandle: async (n: string) =>
         n === "INFO_UF2.TXT"
-          ? { getFile: async () => ({ size: info.length, text: async () => info }) }
-          : { createWritable: async () => ({ write, close }) },
+          ? { getFile: async () => ({ size: info.length, text: read }) }
+          : { createWritable: open },
     } as unknown as FileSystemDirectoryHandle;
+    return { drive: { handle, info: driveInfo(info) }, writer, read, open };
+  }
+  it("rechecks the drive before copying and reports a normal close", async () => {
+    const { drive, writer } = mockDrive();
+    const file = await inspectUf2(name, sample());
     await expect(
-      writeDrive({ handle, info: { ...driveInfo(info), id: "other" } }, file),
-    ).rejects.toThrow();
-    expect(write).not.toHaveBeenCalled();
-    expect(await writeDrive({ handle, info: driveInfo(info) }, file)).toBe(false);
-    expect(write).toHaveBeenCalledWith(file.bytes);
-    expect(await writeDrive({ handle, info: driveInfo(info) }, file)).toBe(true);
+      writeDrive({ ...drive, info: { ...drive.info, id: "other" } }, file),
+    ).rejects.toThrow("Board-ID");
+    expect(writer.write).not.toHaveBeenCalled();
+    expect(await writeDrive(drive, file)).toEqual({ state: "copied" });
+    expect(writer.write).toHaveBeenCalledWith(file.bytes);
+    expect(writer.close).toHaveBeenCalledOnce();
+  });
+  it.each(["write", "close"] as const)(
+    "reports an uncertain outcome when the drive disappears during %s",
+    async (phase) => {
+      const { drive, writer, read } = mockDrive();
+      const error = new DOMException("Stale handle", "InvalidStateError");
+      writer[phase].mockRejectedValueOnce(error);
+      read
+        .mockResolvedValueOnce(info)
+        .mockRejectedValueOnce(new DOMException("Gone", "NotFoundError"));
+      expect(await writeDrive(drive, await inspectUf2(name, sample()))).toEqual({
+        state: "disconnected",
+        phase,
+        error,
+      });
+      expect(writer.write).toHaveBeenCalledOnce();
+      expect(writer.abort).toHaveBeenCalledTimes(phase === "write" ? 1 : 0);
+      expect(writer.close).toHaveBeenCalledTimes(phase === "write" ? 0 : 1);
+    },
+  );
+  it.each(["write", "close"] as const)(
+    "keeps %s errors on a mounted drive as failures",
+    async (phase) => {
+      const { drive, writer, read } = mockDrive();
+      const error = new DOMException("Stale handle", "InvalidStateError");
+      writer[phase].mockRejectedValueOnce(error);
+      await expect(writeDrive(drive, await inspectUf2(name, sample()))).rejects.toBe(error);
+      expect(read).toHaveBeenCalledTimes(2);
+    },
+  );
+  it.each(["NotAllowedError", "QuotaExceededError", "AbortError"])(
+    "never treats %s as a reboot",
+    async (code) => {
+      const { drive, writer, read } = mockDrive();
+      const error = new DOMException("Failure", code);
+      writer.close.mockRejectedValueOnce(error);
+      await expect(writeDrive(drive, await inspectUf2(name, sample()))).rejects.toBe(error);
+      expect(read).toHaveBeenCalledOnce();
+    },
+  );
+  it("keeps a stale drive before transfer as an error", async () => {
+    const { drive, open, writer } = mockDrive();
+    const error = new DOMException("Stale handle", "InvalidStateError");
+    open.mockRejectedValueOnce(error);
+    await expect(writeDrive(drive, await inspectUf2(name, sample()))).rejects.toBe(error);
+    expect(writer.write).not.toHaveBeenCalled();
   });
 });

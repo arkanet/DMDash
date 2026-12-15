@@ -99,23 +99,36 @@ export function checkDrive(info: DriveInfo, file: Firmware) {
     throw Error(info.id + " ≠ " + file.target);
 }
 
+// These errors can also occur on a mounted drive. Check the original volume
+// before treating them as a possible reboot. Never retry a write automatically.
+function mayBeDetached(error: unknown) {
+  return (
+    error instanceof DOMException &&
+    ["InvalidStateError", "NotFoundError", "NotReadableError", "UnknownError"].includes(error.name)
+  );
+}
+
 export async function writeDrive(drive: Drive, file: Firmware) {
   const { info } = await readDrive(drive.handle);
   if (info.id !== drive.info.id) throw Error("Board-ID");
   checkDrive(info, file);
   const h = await drive.handle.getFileHandle(file.name, { create: true });
   const writer = await h.createWritable();
+  let phase = "write";
   try {
     await writer.write(file.bytes);
-  } catch (e) {
-    await writer.abort().catch(() => {});
-    throw e;
-  }
-  // The drive may disappear during close when the bootloader reboots.
-  try {
+    phase = "close";
     await writer.close();
-    return true;
-  } catch {
-    return false;
+    return { state: "copied" } as const;
+  } catch (error) {
+    if (phase === "write") await writer.abort().catch(() => {});
+    if (mayBeDetached(error)) {
+      try {
+        await readDrive(drive.handle);
+      } catch (probeError) {
+        if (mayBeDetached(probeError)) return { state: "disconnected", phase, error } as const;
+      }
+    }
+    throw error;
   }
 }
