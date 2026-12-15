@@ -2,6 +2,7 @@ import { DISCOVERY_RECONNECT_MS } from "@core/constants/connection";
 import { clone, create, toBinary, fromBinary, equals } from "@bufbuild/protobuf";
 import { useAppStore, useDeviceStore, type Device } from "@core/stores";
 import {
+  clearExpectedDeviceReconnect,
   markExpectedDeviceReconnect,
   isExpectedRebootDisconnectError,
 } from "@core/utils/rebootReconnect";
@@ -22,6 +23,9 @@ export const options = [
 ];
 // Include only timings and fixed event codes, never BLE identifiers or payloads.
 export type BleEvent =
+  | "lora-write"
+  | "live-verified"
+  | "boot-wait"
   | "open"
   | "open-polling"
   | "device-listed"
@@ -53,7 +57,6 @@ export type BleEvent =
   | "picker-mismatch"
   | "cached-retry"
   | "manual"
-  | "choice-required"
   | "paused"
   | "timeout"
   | "disconnected";
@@ -82,7 +85,7 @@ function trace(session: Session, phase: BleTrace["phase"], preset: string) {
   const entry: BleTrace = { preset, phase, events: [] };
   (session.bluetooth ??= []).push(entry);
   function record(event: BleEvent) {
-    if (event === "choice-required" || event === "picker-requested") record.requiresChoice = true;
+    if (event === "picker-requested") record.requiresChoice = true;
     if (event === "manual" || event === "cached-retry") record.requiresChoice = false;
     if (entry.events.length === 80) entry.events.splice(1, 1);
     entry.events.push({ ms: Date.now() - started, event });
@@ -157,10 +160,17 @@ type ReconnectHandler = (
 ) => void | (() => void);
 const handlers = new WeakMap<Link, ReconnectHandler>();
 const watchSupport = new WeakMap<Link, boolean>();
+const retryStalled = new WeakMap<Link, () => Promise<boolean>>();
 export function bluetoothWatchSupport(link: Device["connection"]) {
   return link ? watchSupport.get(link) : undefined;
 }
-export function observeRadio(link: Link, reconnect?: ReconnectHandler, watchAvailable?: boolean) {
+export function observeRadio(
+  link: Link,
+  reconnect?: ReconnectHandler,
+  watchAvailable?: boolean,
+  retry?: () => Promise<boolean>,
+) {
+  if (retry) retryStalled.set(link, retry);
   if (reconnect && watchAvailable !== undefined) watchSupport.set(link, watchAvailable);
   if (reconnect) handlers.set(link, reconnect);
   const snapshot: { self?: number; primary?: boolean; lora?: boolean } = {};
@@ -235,9 +245,15 @@ class ClosedPause extends Error {
   }
 }
 
-// A Web Bluetooth chooser needs a click. Suspend the current operation with
-// no polling or background connects. Only a matching selection can wake it.
-function pauseForBluetooth(session: Session, id: number, record?: (event: BleEvent) => void) {
+// A user may already be choosing a radio. Bound that grace period too:
+// a missing peripheral must never leave Discovery running indefinitely.
+const RECOVERY_GRACE_MS = 45000;
+function pauseForBluetooth(
+  session: Session,
+  id: number,
+  link: Link,
+  record?: (event: BleEvent) => void,
+) {
   if (!record) throw Error("Reconnect timeout");
   const conn = useDeviceStore
     .getState()
@@ -259,6 +275,7 @@ function pauseForBluetooth(session: Session, id: number, record?: (event: BleEve
   return new Promise<number>((resolve, reject) => {
     const paused = (until?: number) => {
       if (useScan.getState().paused !== paused) return;
+      clearInterval(countdown);
       publish({
         paused: undefined,
         pausedSession: undefined,
@@ -267,7 +284,19 @@ function pauseForBluetooth(session: Session, id: number, record?: (event: BleEve
       if (until) resolve(until);
       else reject(new ClosedPause(timedOutAt));
     };
-    publish({ paused, pausedSession: session, left: 0 });
+    const countdown = setInterval(() => {
+      const remaining = RECOVERY_GRACE_MS - (Date.now() - timedOutAt);
+      if (remaining <= 0) paused();
+      else publish({ left: Math.ceil(remaining / 1000) });
+    }, 1000);
+    publish({ paused, pausedSession: session, left: RECOVERY_GRACE_MS / 1000 });
+    // The manager consumes a stalled grant at most once per reboot. It
+    // wakes the scan synchronously before opening a fresh GATT session.
+    void retryStalled
+      .get(link)?.()
+      .catch(() => {
+        /* The deadline still applies. */
+      });
   });
 }
 
@@ -284,31 +313,54 @@ async function tune(session: Session, id: number, goal: Home) {
   }
   unverified.add(before.link);
 
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    await Promise.race([
-      before.link.setConfig(
-        create(Protobuf.Config.ConfigSchema, { payloadVariant: { case: "lora", value } }),
-      ),
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(Error("Config timeout")), 20000);
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
+  const config = create(Protobuf.Config.ConfigSchema, { payloadVariant: { case: "lora", value } });
+  const handler = handlers.get(before.link);
+  if (!handler) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        before.link.setConfig(config),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(Error("Config timeout")), 20000);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+    if (current(self, id)?.link !== before.link) throw Error("Radio disconnected");
   }
-  if (current(self, id)?.link !== before.link) throw Error("Radio disconnected");
   markExpectedDeviceReconnect(id, 0, DISCOVERY_RECONNECT_MS);
   let deadline = Date.now() + DISCOVERY_RECONNECT_MS;
-  const handler = handlers.get(before.link);
   const record =
     handler && trace(session, restored ? "restore" : "tune", Preset[goal.modemPreset] ?? "");
   const cleanup = handler && record ? handler(deadline, true, record) : undefined;
+  // A single, local LoRa write can apply live. Committing an edit transaction
+  // would unconditionally shut down BLE, even on firmware with live retuning.
+  // Arm the reboot handler BEFORE the write for older firmware.
   let failure: unknown;
-  void before.link.commitEditSettings().catch((e) => {
-    if (!isExpectedRebootDisconnectError(e)) failure = e;
-  });
-  // Require a freshly configured connection, not a local optimistic config update.
+  let live: LoRa | undefined;
+  if (handler) {
+    record?.("lora-write");
+    const payload = toBinary(
+      Protobuf.Admin.AdminMessageSchema,
+      create(Protobuf.Admin.AdminMessageSchema, {
+        payloadVariant: { case: "setConfig", value: config },
+      }),
+    );
+    void before.link
+      .sendPacket(payload, Protobuf.Portnums.PortNum.ADMIN_APP, "self", undefined, false, false)
+      .then(() => confirmLocalLoRa(self, id, before.link, true))
+      .then((reply) => {
+        live = reply;
+      })
+      .catch(() => {
+        /* A reboot can interrupt either write or read. Require a fresh handshake below. */
+      });
+  } else {
+    void before.link.commitEditSettings().catch((e) => {
+      if (!isExpectedRebootDisconnectError(e)) failure = e;
+    });
+  }
 
   publish({ waiting: { self, id, record }, left: DISCOVERY_RECONNECT_MS / 1000 });
   try {
@@ -316,12 +368,20 @@ async function tune(session: Session, id: number, goal: Home) {
       await sleep(500);
       if (failure) throw failure;
       const after = current(self, id);
+      if (live && after?.link === before.link && equals(schema, live, after.lora)) {
+        unverified.delete(before.link);
+        clearExpectedDeviceReconnect(id);
+        if (!ready(after.device) || (!restored && !matches(live, goal)))
+          throw Error("LoRa readback");
+        record?.("live-verified");
+        return;
+      }
       if (after && after.link !== before.link && ready(after.device)) {
         if (!restored && !matches(after.lora, goal)) throw Error("LoRa readback");
         return;
       }
       if (record?.requiresChoice || Date.now() >= deadline)
-        deadline = await pauseForBluetooth(session, id, record);
+        deadline = await pauseForBluetooth(session, id, before.link, record);
       publish({ left: Math.max(0, Math.ceil((deadline - Date.now()) / 1000)) });
     }
   } finally {
@@ -457,8 +517,8 @@ function readBackup(lora: LoRa, self: number) {
 // Confirm a BLE restore with an independent, local-only LoRa request. A cached
 // config, another node's reply or an ACK alone cannot verify the transmitter.
 const checkedLinks = new WeakSet<Link>();
-async function confirmLocalLoRa(self: number, id: number, link: Link) {
-  checkedLinks.add(link);
+async function confirmLocalLoRa(self: number, id: number, link: Link, liveWrite = false) {
+  if (!liveWrite) checkedLinks.add(link);
   await sleep(1500);
   if (current(self, id)?.link !== link || snapshots.get(link)?.self !== self)
     throw Error("Radio disconnected");
@@ -508,7 +568,8 @@ async function confirmLocalLoRa(self: number, id: number, link: Link) {
     while (!failed && Date.now() < until) {
       await sleep(100);
       const radio = current(self, id);
-      if (radio?.link !== link || !ready(radio.device)) throw Error("Radio disconnected");
+      if (radio?.link !== link || (!liveWrite && !ready(radio.device)))
+        throw Error("Radio disconnected");
       const reply = requestId === undefined ? undefined : replies.get(requestId);
       if (reply && equals(schema, reply, radio.lora)) return reply;
     }
@@ -803,7 +864,7 @@ async function runScan(
                   break;
                 }
                 if (record?.requiresChoice || Date.now() >= deadline)
-                  deadline = await pauseForBluetooth(session, id, record);
+                  deadline = await pauseForBluetooth(session, id, radio.link, record);
                 publish({
                   phase: "tune",
                   waiting: { id, self, record },

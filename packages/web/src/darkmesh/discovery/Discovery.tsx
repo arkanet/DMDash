@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "@tanstack/react-router";
 import { useConnections } from "@app/pages/Connections/useConnections";
-import { DISCOVERY_RECONNECT_MS } from "@core/constants/connection";
 import { Protobuf } from "@meshtastic/core";
 import { useDevice, useNodeDB, type Device } from "@core/stores";
 import { Button } from "@components/UI/Button";
@@ -337,8 +336,8 @@ export function ScanProgress() {
                 ? "Ripristino in corso"
                 : "Restoring"
               : it
-                ? "Riconnessione e verifica del preset"
-                : "Reconnecting and verifying preset"}
+                ? "Cambio e verifica del preset"
+                : "Switching and verifying preset"}
       </p>
       {retryTx && (
         <p role="status">
@@ -352,18 +351,16 @@ export function ScanProgress() {
           <p>
             !{waiting.self.toString(16)} ·{" "}
             {paused ? (
-              it ? (
-                "Ripristino da verificare"
-              ) : (
-                "Restore pending"
-              )
+              <>
+                {it ? "Chiusura automatica con backup tra" : "Closing with backup in"} {left} s
+              </>
             ) : (
               <>
                 {it ? "Attendo i dati della radio" : "Waiting for radio settings"} · {left} s
               </>
             )}
           </p>
-          {left <= DISCOVERY_RECONNECT_MS / 1000 - 10 && <BluetoothRetry id={waiting.id} it={it} />}
+          {paused && <BluetoothRetry id={waiting.id} it={it} />}
         </>
       )}
       {stopping && phase === "tune" && (
@@ -552,8 +549,8 @@ export default function Discovery() {
           {writing && watch === false && (
             <p className="text-amber-700 dark:text-amber-300">
               {it
-                ? "Il browser non rileva gli annunci BLE. Dopo ogni riavvio potrebbe essere necessario riselezionare la stessa radio con «Ricollega e continua». Lascia aperta la pagina."
-                : "This browser cannot watch BLE advertisements. You may need to select the same radio with “Reconnect and continue” after each restart. Keep this page open."}
+                ? "Il browser non rileva gli annunci BLE. Dopo un riavvio il collegamento riparte automaticamente. Lascia aperta la pagina."
+                : "This browser cannot watch BLE advertisements. After a reboot Discovery waits for the radio and automatically reconnects. Keep this page open."}
             </p>
           )}
           {writing && custom && primary?.settings && (
@@ -574,8 +571,8 @@ export default function Discovery() {
                 }
               />
               {it
-                ? "Autorizzo la scrittura temporanea dei preset con slot automatico e TX disattivata. La radio si riavvierà. Tengo la pagina aperta fino alla verifica del ripristino."
-                : "Allow temporary preset writes with automatic slot and TX disabled. The radio will restart. Keep this page open until restoration is verified."}
+                ? "Autorizzo la scrittura temporanea dei preset con slot automatico e TX disattivata. La radio può riavviarsi. Tengo la pagina aperta fino alla verifica del ripristino."
+                : "Allow temporary preset writes with automatic slot and TX disabled. The radio may restart. Keep this page open until restoration is verified."}
             </label>
           )}
           <div className="flex flex-wrap items-center gap-3">

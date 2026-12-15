@@ -200,6 +200,9 @@ it("reopens the chooser on manual retry without reloading or accepting a differe
 });
 
 it.each([
+  "live retune",
+  "live TX repair",
+  "absent browser APIs and two hung opens",
   "hung",
   "slow reboot",
   "advertising reboot",
@@ -263,9 +266,17 @@ it.each([
   const cachedOnly = mode === "cached peripheral lost on four presets";
   const thirdAttempt = mode === "cached peripheral recovers on third attempt";
   const thirdPreset = mode.startsWith("third preset");
+  const live = mode.startsWith("live ");
+  const noApi = mode === "absent browser APIs and two hung opens";
+  const hungByStep = new Map<number, number>();
   let stalledOpens = 0;
   const getDevices =
-    thirdPreset || cachedOnly || thirdAttempt || mode === "range error without getDevices"
+    live ||
+    noApi ||
+    thirdPreset ||
+    cachedOnly ||
+    thirdAttempt ||
+    mode === "range error without getDevices"
       ? undefined
       : vi.fn(async () => {
           if (mode === "permission lookup hangs") await new Promise(() => {});
@@ -304,15 +315,26 @@ it.each([
         async write(bytes) {
           const request = fromBinary(Protobuf.Mesh.ToRadioSchema, bytes).payloadVariant;
           if (request.case === "packet") {
-            if (mode === "missing readback") return;
             const sent = request.value;
             expect(sent.to).toBe(42);
             expect(sent.payloadVariant.case).toBe("decoded");
             if (sent.payloadVariant.case !== "decoded") return;
-            expect(
-              fromBinary(Protobuf.Admin.AdminMessageSchema, sent.payloadVariant.value.payload)
-                .payloadVariant,
-            ).toEqual({
+            const admin = fromBinary(
+              Protobuf.Admin.AdminMessageSchema,
+              sent.payloadVariant.value.payload,
+            ).payloadVariant;
+            if (admin.case === "setConfig") {
+              expect(sent.wantAck).toBe(false);
+              expect(sent.payloadVariant.value.portnum).toBe(Protobuf.Portnums.PortNum.ADMIN_APP);
+              apply(admin.value);
+              return;
+            }
+            if (
+              mode === "missing readback" ||
+              (mode === "missed disconnect" && Date.now() - committed < 8500)
+            )
+              return;
+            expect(admin).toEqual({
               case: "getConfigRequest",
               value: Protobuf.Admin.AdminMessage_ConfigType.LORA_CONFIG,
             });
@@ -404,13 +426,19 @@ it.each([
         !requestDevice.mock.calls.length
       )
         await new Promise(() => {});
+      if (noApi && writes.length > 0) {
+        expect(Date.now() - committed).toBeGreaterThanOrEqual(21800);
+        const n = (hungByStep.get(writes.length) ?? 0) + 1;
+        hungByStep.set(writes.length, n);
+        if ([2, 4, 5].includes(writes.length) && n <= 2) await new Promise(() => {});
+      }
       if (thirdPreset && writes.length > 0) {
         if (writes.length < 3)
-          await new Promise((resolve) => setTimeout(resolve, writes.length === 1 ? 22244 : 20659));
-        if (writes.length === 3 && ++stalledOpens <= (mode === "third preset direct retry" ? 2 : 3))
+          await new Promise((resolve) => setTimeout(resolve, writes.length === 1 ? 244 : 659));
+        if (writes.length === 3 && ++stalledOpens <= (mode === "third preset direct retry" ? 4 : 5))
           await new Promise(() => {});
       }
-      if (thirdAttempt && writes.length && Date.now() - committed < 30000)
+      if (thirdAttempt && writes.length && Date.now() - committed < 37000)
         throw new DOMException("Bluetooth Device is no longer in range.", "NotFoundError");
       if (cachedOnly && writes.length > requestDevice.mock.calls.length) {
         if (writes.length === 5) await new Promise(() => {});
@@ -432,13 +460,13 @@ it.each([
         if (mode === "slow reboot") await new Promise((resolve) => setTimeout(resolve, 24500));
         if (mode === "advertising reboot" || mode === "early advertisement" || rejectedWatch) {
           expect(watches.at(-1)?.aborted).toBe(false);
-          expect(Date.now() - committed).toBeGreaterThanOrEqual(rejectedWatch ? 16000 : 22000);
+          expect(Date.now() - committed).toBeGreaterThanOrEqual(rejectedWatch ? 16000 : 21800);
         }
         if (
           mode === "permanent range error" ||
           (mode === "range until reboot" &&
             [2, 5].includes(writes.length) &&
-            Date.now() - committed < 22000)
+            Date.now() - committed < 21800)
         )
           throw new DOMException("Bluetooth Device is no longer in range.", "NotFoundError");
       }
@@ -455,15 +483,18 @@ it.each([
       return makeTransport();
     });
   vi.spyOn(MeshDevice.prototype, "heartbeat").mockResolvedValue(1);
-  vi.spyOn(MeshDevice.prototype, "setConfig").mockImplementation(async (c) => {
+  const begin = vi.spyOn(MeshDevice.prototype, "setConfig");
+  const commit = vi.spyOn(MeshDevice.prototype, "commitEditSettings");
+  const apply = (c: Protobuf.Config.Config) => {
     if (c.payloadVariant.case !== "lora") throw Error("Unexpected role write");
     lora = c.payloadVariant.value;
     writes.push(lora);
     if (mode === "restore timeout TX stuck" && writes.length === 6)
       lora = { ...lora, txEnabled: false };
-    return 1;
-  });
-  vi.spyOn(MeshDevice.prototype, "commitEditSettings").mockImplementation(async () => {
+    if (live) {
+      if (mode === "live TX repair" && writes.length === 5) lora = { ...lora, txEnabled: false };
+      return;
+    }
     committed = Date.now();
     if (mode === "early advertisement") expect(watches.length).toBe(writes.length);
     const previous = currentBt;
@@ -475,8 +506,7 @@ it.each([
       }) as unknown as BluetoothDevice;
     }
     if (mode !== "missed disconnect") previous.dispatchEvent(new Event("gattserverdisconnected"));
-    return 1;
-  });
+  };
   const { result } = renderHook(() => useConnections());
   await act(async () => {
     const conn = result.current.addConnection(
@@ -502,26 +532,61 @@ it.each([
     const targets = [Preset.LONG_FAST, Preset.MEDIUM_FAST, Preset.MEDIUM_SLOW, Preset.SHORT_FAST];
     const task = scan(device(), targets, cachedOnly ? 300 : 120);
     await vi.advanceTimersByTimeAsync(249);
-    expect(open).toHaveBeenCalledTimes(!getDevices ? 2 : 1);
+    expect(open).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(1000);
     expect(open).toHaveBeenCalledTimes(
-      [
-        "advertising reboot",
-        "early advertisement",
-        "watch rejected while connected",
-        "missed disconnect",
-        "permission lookup hangs",
-      ].includes(mode)
+      !getDevices ||
+        [
+          "advertising reboot",
+          "early advertisement",
+          "watch rejected while connected",
+          "missed disconnect",
+          "permission lookup hangs",
+        ].includes(mode)
         ? 1
         : 2,
     );
     await vi.advanceTimersByTimeAsync(11750);
     expect(open).toHaveBeenCalledTimes(
-      ["advertising reboot", "early advertisement", "watch rejected while connected"].includes(mode)
+      !getDevices ||
+        ["advertising reboot", "early advertisement", "watch rejected while connected"].includes(
+          mode,
+        )
         ? 1
         : 2,
     );
-    if (mode === "chooser interrupts pending open") {
+    if (live || noApi) {
+      await vi.advanceTimersByTimeAsync(800000);
+      expect(requestDevice).not.toHaveBeenCalled();
+      expect(useScan.getState().phase).toBe("idle");
+      const latest = useScan.getState().latest!;
+      expect(latest.results.map((r) => r.seconds)).toEqual([120, 120, 120, 120]);
+      expect(latest.restore).toMatchObject({
+        verified: true,
+        observedTx: true,
+        retried: mode === "live TX repair",
+      });
+      expect(writes.map((r) => r.modemPreset)).toEqual([
+        ...targets,
+        Preset.MEDIUM_FAST,
+        ...(mode === "live TX repair" ? [Preset.MEDIUM_FAST] : []),
+      ]);
+      expect(writes.slice(0, 4).every((r) => !r.txEnabled && !r.channelNum)).toBe(true);
+      expect(pending(42)).toBe(false);
+      if (live) {
+        expect(open).toHaveBeenCalledOnce();
+        expect(nonces).toHaveLength(1);
+        expect(latest.bluetooth?.every((t) => t.events.at(-1)?.event === "live-verified")).toBe(
+          true,
+        );
+        expect(saved().expectedReconnectUntil).toBeUndefined();
+      } else {
+        expect([...hungByStep.values()]).toEqual([1, 3, 1, 3, 3]);
+        expect(latest.bluetooth?.every((t) => t.events.some((e) => e.event === "boot-wait"))).toBe(
+          true,
+        );
+      }
+    } else if (mode === "chooser interrupts pending open") {
       await vi.advanceTimersByTimeAsync(136000);
       const pendingOpen = open.mock.calls.at(-1)![1]!;
       expect(pendingOpen.aborted).toBe(false);
@@ -542,7 +607,7 @@ it.each([
       await expect(choice).rejects.toMatchObject({ name: "AbortError" });
       const count = open.mock.calls.length;
       lateChoice(bt);
-      await vi.advanceTimersByTimeAsync(80000);
+      await vi.advanceTimersByTimeAsync(10000);
       expect(open).toHaveBeenCalledTimes(count);
       expect(writes).toHaveLength(2);
       const navigate = vi.fn();
@@ -596,21 +661,17 @@ it.each([
       expect(savedDiscoveryReconnect()).toBeUndefined();
       sessionStorage.clear();
     } else if (thirdPreset) {
-      // Two successful automatic reboots, then both opens on preset 3 stall.
+      // Even if all normal opens stall, the remaining direct retry
+      // starts from the saved grant without a click or an open UI.
       await vi.advanceTimersByTimeAsync(334000);
       expect(useScan.getState().step).toBe("3/4");
-      expect(useScan.getState().paused).toBeDefined();
-      expect(result.current.canRetryBluetooth(conn.id)).toBe(true);
-      const events = useScan.getState().pausedSession!.bluetooth!.at(-1)!.events;
-      const direct = result.current.reselectBluetooth(conn.id, true);
       expect(useScan.getState().paused).toBeUndefined();
-      expect(useScan.getState().left).toBe(15);
       expect(requestDevice).not.toHaveBeenCalled();
-      expect(events.some((e) => e.event === "cached-retry")).toBe(true);
       if (mode === "third preset stuck chooser") {
         await vi.advanceTimersByTimeAsync(15500);
-        expect(await direct).toBe(false);
         expect(useScan.getState().paused).toBeDefined();
+        const events = useScan.getState().pausedSession!.bluetooth!.at(-1)!.events;
+        expect(events.filter((e) => e.event === "cached-retry")).toHaveLength(1);
         expect(result.current.canRetryBluetooth(conn.id)).toBe(false);
         const count = open.mock.calls.length;
         let lateChoice!: (device: BluetoothDevice) => void;
@@ -638,11 +699,13 @@ it.each([
         await vi.advanceTimersByTimeAsync(5);
         expect(open).toHaveBeenCalledTimes(count);
         expect(await result.current.reselectBluetooth(conn.id)).toBe(true);
-      } else {
-        expect(await direct).toBe(true);
       }
       expect(writes).toHaveLength(3);
-      await vi.advanceTimersByTimeAsync(260000);
+      await vi.advanceTimersByTimeAsync(310000);
+      expect(
+        useScan.getState().latest?.bluetooth?.[2]?.events.filter((e) => e.event === "cached-retry"),
+      ).toHaveLength(1);
+      if (mode === "third preset direct retry") expect(requestDevice).not.toHaveBeenCalled();
       expect(writes.map((r) => r.modemPreset)).toEqual([...targets, Preset.MEDIUM_FAST]);
       expect(useScan.getState().latest?.results.map((r) => r.seconds)).toEqual([
         120, 120, 120, 120,
@@ -656,27 +719,22 @@ it.each([
       // Four cached handles rejected immediately, then a stalled GATT
       // request while restoring. Do not retry the LoRa writes on selection.
       for (let i = 0; i < 4; i++) {
-        await vi.advanceTimersByTimeAsync(i === 0 ? 18000 : 331000);
+        await vi.advanceTimersByTimeAsync(i === 0 ? 48000 : 361000);
         expect(useScan.getState().paused).toBeDefined();
         expect(useScan.getState().step).toBe(`${i + 1}/4`);
         const events = useScan.getState().pausedSession!.bluetooth!.at(-1)!.events;
-        expect(events.filter((e) => e.event === "out-of-range")).toHaveLength(3);
+        expect(events.filter((e) => e.event === "out-of-range")).toHaveLength(5);
         expect(events.map((e) => e.event)).toEqual(
-          expect.arrayContaining([
-            "list-unavailable",
-            "watch-unavailable",
-            "choice-required",
-            "paused",
-          ]),
+          expect.arrayContaining(["list-unavailable", "watch-unavailable", "timeout", "paused"]),
         );
-        expect(events.at(-1)!.ms).toBeLessThanOrEqual(31000);
+        expect(events.at(-1)!.ms).toBeLessThanOrEqual(61000);
         const count = open.mock.calls.length;
-        await vi.advanceTimersByTimeAsync(65000);
+        await vi.advanceTimersByTimeAsync(5000);
         expect(open).toHaveBeenCalledTimes(count);
         expect(writes).toHaveLength(i + 1);
         expect(await result.current.reselectBluetooth(conn.id)).toBe(true);
       }
-      await vi.advanceTimersByTimeAsync(361000);
+      await vi.advanceTimersByTimeAsync(376000);
       expect(useScan.getState().paused).toBeDefined();
       expect(useScan.getState().phase).toBe("restore");
       const events = useScan.getState().pausedSession!.bluetooth!.at(-1)!.events;
@@ -697,14 +755,13 @@ it.each([
       });
       expect(pending(42)).toBe(false);
     } else if (mode === "hung" || mode === "permanent range error") {
-      await vi.advanceTimersByTimeAsync(47002);
+      await vi.advanceTimersByTimeAsync(mode === "hung" ? 62002 : 47002);
       expect(saved().status).toBe("error");
       expect(pending(42)).toBe(true);
       expect(useScan.getState().paused).toBeDefined();
-      cancel();
-      await vi.advanceTimersByTimeAsync(1);
+      await vi.advanceTimersByTimeAsync(46000);
       expect(useScan.getState().latest?.bluetooth?.[0]?.events.at(-2)).toMatchObject({
-        ms: 60000,
+        ms: mode === "hung" ? 75000 : 60000,
         event: "timeout",
       });
       expect(useScan.getState().phase).toBe("idle");
@@ -746,7 +803,7 @@ it.each([
       expect(useScan.getState().paused).toBeDefined();
       expect(useScan.getState().phase).toBe(restore ? "restore" : "tune");
       const count = open.mock.calls.length;
-      await vi.advanceTimersByTimeAsync(selection ? 1000 : 402000);
+      await vi.advanceTimersByTimeAsync(selection ? 1000 : 5000);
       expect(open).toHaveBeenCalledTimes(count);
       if (selection) {
         finish(bt);
@@ -831,7 +888,7 @@ it.each([
         await vi.advanceTimersByTimeAsync(1000);
         expect(useScan.getState().phase).toBe("listen");
       }
-      await vi.advanceTimersByTimeAsync(640000);
+      await vi.advanceTimersByTimeAsync(750000);
       expect(requestDevice).toHaveBeenCalledTimes(mode === "manual" ? 1 : 0);
       expect(nonces[0]).toBe(saved().meshDeviceId);
       expect(nonces.slice(1).every((n) => n === 69420)).toBe(true);
@@ -911,6 +968,8 @@ it.each([
       }
     }
     await task;
+    expect(begin).not.toHaveBeenCalled();
+    expect(commit).not.toHaveBeenCalled();
     await result.current.removeConnection(conn.id);
     localStorage.clear();
   });

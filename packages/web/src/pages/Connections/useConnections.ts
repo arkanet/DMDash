@@ -358,9 +358,10 @@ async function openBluetooth(
     return { device, transport };
   };
   try {
-    // Include the radio's full boot and GATT service lookup in the first
-    // request. The independent 60s window still cancels stalled operations.
-    timer = setTimeout(() => controller.abort(), record ? 32000 : 15000);
+    // Once the boot delay has elapsed leave room for multiple independent
+    // opens. Each failed open is aborted before the next one is scheduled.
+    const afterBoot = recovery?.retryAt && Date.now() >= recovery.retryAt;
+    timer = setTimeout(() => controller.abort(), record ? (afterBoot ? 10000 : 32000) : 15000);
     return await Promise.race([attempt(), aborted]);
   } catch (e) {
     if (!signal.aborted) controller.abort();
@@ -395,17 +396,17 @@ function resetConnectionReconnect(id: ConnectionId): void {
 function getNextConnectionReconnectDelay(id: ConnectionId): number {
   const recovery = bleWindows.get(id);
   if (recovery?.record) {
-    // Queue the first connection as soon as the disconnect is observed,
-    // while the browser still knows the peripheral. If rejected early,
-    // wait out the reboot before retrying instead of hammering a stale ID.
+    // Without a scan API, opening GATT while the radio is still rebooting
+    // can strand the browser's pending connection. Allow the board to boot
+    // before using the granted peripheral. A live write never reaches here.
     if (recovery.retryAt && !recovery.attempts && !bluetoothPickers.has(id)) {
-      // With no rediscovery API, use the authorized handle on the very
-      // next task, before the browser can evict a disconnected peripheral.
-      return !recovery.watch &&
-        !("getDevices" in navigator.bluetooth && navigator.bluetooth.getDevices)
-        ? 0
-        : 250;
+      if (!recovery.watch && !navigator.bluetooth?.getDevices) {
+        recovery.record("boot-wait");
+        return Math.max(0, recovery.retryAt - Date.now());
+      }
+      return 250;
     }
+    if (recovery.cachedOnly && !recovery.rangeMisses && recovery.attempts === 1) return 750;
     return Math.max(
       recovery.retryAt - Date.now(),
       recovery.rangeMisses ? 8000 : CONNECTION_RECONNECT_INITIAL_DELAY_MS,
@@ -509,6 +510,7 @@ export function useConnections() {
     null,
   );
 
+  const directRetryRef = useRef<(id: ConnectionId) => Promise<boolean>>(async () => false);
   const updateStatus = useCallback(
     (id: ConnectionId, status: ConnectionStatus, error?: string) => {
       const updates: Partial<Connection> = {
@@ -891,10 +893,14 @@ export function useConnections() {
               return () => {
                 clearTimeout(fallback);
                 window?.watch?.controller.abort();
+                // Successful same-link readback: retire the reboot watchdog
+                // without disconnecting the live transport.
+                if (isCurrent() && bleWindows.get(id) === window) resetConnectionReconnect(id);
               };
             }
           : undefined,
         typeof btDevice?.watchAdvertisements === "function",
+        btDevice ? () => directRetryRef.current(id) : undefined,
       );
       subscribeAll(device, meshDevice, messageStore, nodeDB, isCurrent);
 
@@ -1322,29 +1328,6 @@ export function useConnections() {
         );
         if (outOfRange || String(err).includes("Bluetooth connection timeout"))
           staleBluetooth.add(id);
-        // With neither discovery API the browser can only reuse the same
-        // cached peripheral. Allow a full boot plus two post-boot attempts.
-        // Never shorten the GATT/configuration deadline for a slow response.
-        if (
-          recovery?.record &&
-          recovery.retryAt &&
-          recovery.cachedOnly &&
-          (recovery.rangeMisses ?? 0) >= 3 &&
-          Date.now() >= recovery.retryAt + 8000 &&
-          typeof navigator.bluetooth?.requestDevice === "function" &&
-          !bluetoothPickers.has(id)
-        ) {
-          recovery.record("choice-required");
-          resetConnectionReconnect(id);
-          transports.delete(id);
-          updateSavedConnection(id, {
-            status: "error",
-            error: "Select the same Bluetooth radio to continue Discovery.",
-            expectedReconnectUntil: undefined,
-            expectedReconnectReason: undefined,
-          });
-          return false;
-        }
         const isExpectedReconnect = isExpectedReconnectActive(conn);
         const message =
           opts?.background && isExpectedReconnect
@@ -1513,6 +1496,10 @@ export function useConnections() {
       backgroundReconnects.delete(id);
     }
   };
+
+  // This path accepts only the exact handle held at the reboot timeout.
+  // Never invoke requestDevice() without a user gesture.
+  directRetryRef.current = (id) => reselectBluetooth(id, true);
 
   const disconnect = useCallback(
     async (id: ConnectionId) => {
