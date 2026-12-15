@@ -1,5 +1,13 @@
-import { CONNECTION_RECONNECT_TIMEOUT_MS } from "@core/constants/connection";
-import { type BleEvent, hasRadioSnapshot, observeRadio } from "@app/darkmesh/discovery/scan";
+import {
+  CONNECTION_RECONNECT_TIMEOUT_MS,
+  DISCOVERY_RECONNECT_MS,
+} from "@core/constants/connection";
+import {
+  type BleEvent,
+  hasRadioSnapshot,
+  observeRadio,
+  useScan,
+} from "@app/darkmesh/discovery/scan";
 import type {
   Connection,
   ConnectionId,
@@ -44,18 +52,20 @@ const backgroundReconnects = new Set<ConnectionId>();
 const staleBluetooth = new Set<ConnectionId>();
 const bluetoothPickers = new Set<ConnectionId>();
 
-// Keep the watch active through service discovery, bound to this open only.
+// Observe only the authorized peripheral. The reboot watch spans all opens
+// in a single window, including the gaps between failed attempts.
 async function waitForAdvertisement(
   device: BluetoothDevice,
   signal: AbortSignal,
   budget: number,
   record?: RecordBle,
+  after = 0,
 ) {
   if (!device.watchAdvertisements) {
     record?.("watch-unavailable");
     return;
   }
-  await new Promise<void>((resolve) => {
+  return new Promise<BleEvent | undefined>((resolve) => {
     let done = false;
     const finish = (event?: BleEvent) => {
       if (done) return;
@@ -64,15 +74,18 @@ async function waitForAdvertisement(
       signal.removeEventListener("abort", cancel);
       device.removeEventListener("advertisementreceived", found);
       if (event && !signal.aborted) record?.(event);
-      resolve();
+      resolve(event);
     };
     const cancel = () => finish();
-    const found = () => finish("advertisement");
+    const found = () => {
+      if (Date.now() >= after) finish("advertisement");
+    };
     const timer = setTimeout(() => finish("watch-timeout"), budget);
     signal.addEventListener("abort", cancel, { once: true });
-    device.addEventListener("advertisementreceived", found, { once: true });
+    device.addEventListener("advertisementreceived", found);
     if (device.watchingAdvertisements) return;
     try {
+      record?.("watch-start");
       device.watchAdvertisements({ signal }).catch(() => finish("watch-failed"));
     } catch {
       finish("watch-failed");
@@ -84,6 +97,8 @@ async function waitForAdvertisement(
 // without replaying the remote NodeDB on each Discovery reboot.
 const ONLY_CONFIG = 69420;
 const DISCOVERY_CONFIG_IDLE_MS = 10000;
+const REBOOT_RETRY_MS = 22000;
+const IGNORE_EARLY_BEACONS_MS = 7000;
 const HEARTBEAT_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
 const CONFIG_HEARTBEAT_INTERVAL_MS = 5000; // 5s during configuration
 const CONNECTION_RECONNECT_INITIAL_DELAY_MS = 2500;
@@ -148,6 +163,11 @@ const bleWindows = new Map<
     retryAt: number;
     timer: ReturnType<typeof setTimeout>;
     record?: RecordBle;
+    watch?: {
+      device: BluetoothDevice;
+      controller: AbortController;
+      seen: ReturnType<typeof waitForAdvertisement>;
+    };
     attempts?: number;
     outOfRange?: boolean;
   }
@@ -170,6 +190,7 @@ function beginBleWindow(id: ConnectionId, until: number, retryAt = 0, record?: R
   record ??= previous?.record;
   retryAt = Math.max(retryAt, previous?.retryAt ?? 0);
   clearTimeout(previous?.timer);
+  previous?.watch?.controller.abort();
   const timer = setTimeout(
     () => {
       const state = useDeviceStore.getState();
@@ -241,8 +262,29 @@ async function openBluetooth(
       record?.(permitted ? "device-listed" : known ? "device-missing" : "list-unavailable");
       device = permitted ?? initial;
       if (device && refresh) {
-        const firstReboot = recovery?.retryAt && recovery.attempts === 1;
-        await waitForAdvertisement(device, watching.signal, firstReboot ? 25000 : 2500, record);
+        if (recovery?.watch?.device === device) {
+          // Some adapters reject the watch while still connected. Retry
+          // once after the disconnect, without creating a second live watch.
+          const watch = recovery.watch;
+          if (
+            (await watch.seen) === "watch-failed" &&
+            !watch.controller.signal.aborted &&
+            recovery.attempts === 1
+          ) {
+            signal.throwIfAborted();
+            watch.seen = waitForAdvertisement(
+              device,
+              watch.controller.signal,
+              20000,
+              record,
+              recovery.retryAt - REBOOT_RETRY_MS + IGNORE_EARLY_BEACONS_MS,
+            );
+            await watch.seen;
+          }
+        } else {
+          const firstReboot = recovery?.retryAt && recovery.attempts === 1;
+          await waitForAdvertisement(device, watching.signal, firstReboot ? 25000 : 2500, record);
+        }
       }
     }
     signal.throwIfAborted();
@@ -284,6 +326,7 @@ function clearConnectionReconnect(id: ConnectionId): void {
 
 function resetConnectionReconnect(id: ConnectionId): void {
   clearTimeout(bleWindows.get(id)?.timer);
+  bleWindows.get(id)?.watch?.controller.abort();
   bleWindows.delete(id);
   cancelOpen(id);
   clearConnectionReconnect(id);
@@ -297,7 +340,14 @@ function getNextConnectionReconnectDelay(id: ConnectionId): number {
     // Queue the first connection as soon as the disconnect is observed,
     // while the browser still knows the peripheral. If rejected early,
     // wait out the reboot before retrying instead of hammering a stale ID.
-    if (recovery.retryAt && !recovery.attempts && !bluetoothPickers.has(id)) return 250;
+    if (recovery.retryAt && !recovery.attempts && !bluetoothPickers.has(id)) {
+      // With no rediscovery API, use the authorized handle on the very
+      // next task, before the browser can evict a disconnected peripheral.
+      return !recovery.watch &&
+        !("getDevices" in navigator.bluetooth && navigator.bluetooth.getDevices)
+        ? 0
+        : 250;
+    }
     return Math.max(
       recovery.retryAt - Date.now(),
       recovery.outOfRange ? 8000 : CONNECTION_RECONNECT_INITIAL_DELAY_MS,
@@ -755,9 +805,24 @@ export function useConnections() {
         meshDevice,
         btDevice
           ? (until, reboot, record) => {
-              const retryAt = reboot ? Date.now() + 22000 : 0;
+              const retryAt = reboot ? Date.now() + REBOOT_RETRY_MS : 0;
               beginBleWindow(id, until, retryAt, record);
               if (!reboot) return;
+              // Arm before commit, while Chromium still has the connected
+              // device. Discard pre-reboot beacons. Keep this listener alive
+              // across GATT failures and stop it on success, exit or timeout.
+              const window = bleWindows.get(id);
+              if (window && typeof btDevice.watchAdvertisements === "function" && !window.watch) {
+                const controller = new AbortController();
+                const seen = waitForAdvertisement(
+                  btDevice,
+                  controller.signal,
+                  25000,
+                  record,
+                  Date.now() + IGNORE_EARLY_BEACONS_MS,
+                );
+                window.watch = { device: btDevice, controller, seen };
+              }
               // The firmware disables BLE and waits 7s before reboot. Chromium
               // sometimes misses the disconnect edge. Retire that old link too.
               const fallback = setTimeout(() => {
@@ -765,9 +830,13 @@ export function useConnections() {
                 markConnectionLost(id, EXPECTED_RECONNECT_MESSAGE);
                 scheduleConnectionReconnect(id);
               }, 9000);
-              return () => clearTimeout(fallback);
+              return () => {
+                clearTimeout(fallback);
+                window?.watch?.controller.abort();
+              };
             }
           : undefined,
+        typeof btDevice?.watchAdvertisements === "function",
       );
       subscribeAll(device, meshDevice, messageStore, nodeDB, isCurrent);
 
@@ -1244,6 +1313,7 @@ export function useConnections() {
         .getSavedConnections()
         .find((c) => c.id === id);
     const before = current();
+    const request = useScan.getState().waiting;
     if (before?.type !== "bluetooth" || !before.deviceId || before.transport === "native")
       return false;
     if (bluetoothPickers.has(id)) return false;
@@ -1262,11 +1332,23 @@ export function useConnections() {
       conn?.type !== "bluetooth" ||
       conn.deviceId !== selected.id ||
       userDisconnects.has(id) ||
-      !isExpectedReconnectActive(conn)
+      conn.status === "configured"
     )
       return false;
-    if (
-      conn.status === "configured" ||
+    const { waiting, paused } = useScan.getState();
+    if (request?.record !== waiting?.record) return false;
+    if (paused && waiting?.id === id && waiting.record) {
+      // The chooser may have been open when the automatic window elapsed.
+      // Start a fresh bounded handshake without resending the preset.
+      const until = Date.now() + DISCOVERY_RECONNECT_MS;
+      updateSavedConnection(id, {
+        expectedReconnectUntil: until,
+        expectedReconnectReason: "device-reboot",
+      });
+      beginBleWindow(id, until, 0, waiting.record);
+      paused(until);
+    } else if (
+      !isExpectedReconnectActive(conn) ||
       conn.expectedReconnectUntil !== before.expectedReconnectUntil
     )
       return false;

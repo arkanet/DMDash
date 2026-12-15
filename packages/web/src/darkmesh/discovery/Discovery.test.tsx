@@ -3,7 +3,7 @@ import { expect, it, vi } from "vitest";
 import { create } from "@bufbuild/protobuf";
 import { Protobuf } from "@meshtastic/core";
 import type { Device } from "@core/stores";
-import Discovery, { RestoreNotice } from "./Discovery";
+import Discovery, { RestoreNotice, ScanProgress } from "./Discovery";
 import { observeRadio, Preset, useScan } from "./scan";
 
 let radio: Device;
@@ -108,3 +108,73 @@ it("lets users choose all seven presets before the radio is ready, and checks co
   fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
   expect(screen.queryByRole("status")).toBeNull();
 });
+
+const reconnect = vi.fn();
+vi.mock("@app/pages/Connections/useConnections", () => ({
+  useConnections: () => ({
+    connections: [{ id: 7, type: "bluetooth", deviceId: "paired", status: "error" }],
+    reselectBluetooth: reconnect,
+  }),
+}));
+
+it.each(["tune", "restore"] as const)(
+  "keeps %s in the same dialog while Bluetooth needs a click",
+  async (phase) => {
+    vi.stubGlobal("navigator", { ...navigator, bluetooth: { requestDevice: vi.fn() } });
+    const paused = vi.fn();
+    const original = useScan.getState();
+    const proto = HTMLDialogElement.prototype;
+    const show = proto.showModal,
+      close = proto.close;
+    proto.showModal = function () {
+      this.open = true;
+    };
+    proto.close = function () {
+      this.open = false;
+    };
+    useScan.setState({
+      phase,
+      label: "MEDIUM_FAST",
+      waiting: { id: 7, self: 42, record: vi.fn() },
+      paused,
+      pausedSession: {
+        self: 42,
+        start: 12345,
+        results: [],
+        stopped: true,
+        bluetooth: [{ phase, preset: "MEDIUM_FAST", events: [{ ms: 60000, event: "timeout" }] }],
+      },
+      left: 0,
+    });
+    const view = render(<ScanProgress />);
+    try {
+      expect(screen.getByText(/Paused · Bluetooth/)).toBeVisible();
+      expect(screen.queryByText(/Waiting for radio settings/)).toBeNull();
+      const createUrl = vi.fn().mockReturnValue("blob:test");
+      vi.stubGlobal("URL", { createObjectURL: createUrl, revokeObjectURL: vi.fn() });
+      const download = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+      fireEvent.click(screen.getByRole("button", { name: "Export BLE diagnostics" }));
+      const report = JSON.parse(await createUrl.mock.calls[0]![0].text());
+      expect(report).toEqual({
+        bluetooth: [{ phase, preset: "MEDIUM_FAST", events: [{ ms: 60000, event: "timeout" }] }],
+      });
+      expect(download).toHaveBeenCalledOnce();
+      download.mockRestore();
+      reconnect.mockResolvedValueOnce(false);
+      await act(async () =>
+        fireEvent.click(screen.getByRole("button", { name: "Reconnect and continue" })),
+      );
+      expect(reconnect).toHaveBeenCalledWith(7);
+      expect(screen.getByRole("alert")).toBeVisible();
+      expect(paused).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole("button", { name: "Close and keep backup" }));
+      expect(paused).toHaveBeenCalledOnce();
+    } finally {
+      view.unmount();
+      useScan.setState(original, true);
+      proto.showModal = show;
+      proto.close = close;
+      vi.unstubAllGlobals();
+    }
+  },
+);

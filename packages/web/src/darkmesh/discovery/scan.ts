@@ -27,6 +27,7 @@ export type BleEvent =
   | "device-listed"
   | "device-missing"
   | "list-unavailable"
+  | "watch-start"
   | "watch-unavailable"
   | "watch-failed"
   | "watch-timeout"
@@ -42,6 +43,7 @@ export type BleEvent =
   | "config-incomplete"
   | "configured"
   | "manual"
+  | "paused"
   | "timeout"
   | "disconnected";
 type BleTrace = {
@@ -69,8 +71,8 @@ function trace(session: Session, phase: BleTrace["phase"], preset: string) {
   const entry: BleTrace = { preset, phase, events: [] };
   (session.bluetooth ??= []).push(entry);
   return (event: BleEvent) => {
-    if (entry.events.length < 79 || event === "timeout" || event === "configured")
-      entry.events.push({ ms: Date.now() - started, event });
+    if (entry.events.length === 80) entry.events.splice(1, 1);
+    entry.events.push({ ms: Date.now() - started, event });
     if (event === "out-of-range" || event === "advertisement" || event === "gatt-ready")
       publish({ outOfRange: event === "out-of-range" });
   };
@@ -83,7 +85,9 @@ type State = {
   live?: Result;
   latest?: Session;
   step?: string;
-  waiting?: { id: number; self: number };
+  waiting?: { id: number; self: number; record?: (event: BleEvent) => void };
+  paused?: (until?: number) => void;
+  pausedSession?: Session;
   stopping?: boolean;
   retryTx?: boolean;
   outOfRange?: boolean;
@@ -97,6 +101,11 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const unverified = new WeakSet<NonNullable<Device["connection"]>>();
 let stop = false;
 export function cancel() {
+  const { paused } = useScan.getState();
+  if (paused) {
+    paused();
+    return;
+  }
   stop = true;
   publish({ stopping: true });
 }
@@ -132,7 +141,12 @@ type ReconnectHandler = (
   record: (event: BleEvent) => void,
 ) => void | (() => void);
 const handlers = new WeakMap<Link, ReconnectHandler>();
-export function observeRadio(link: Link, reconnect?: ReconnectHandler) {
+const limitedBluetooth = new WeakSet<Link>();
+export function lacksBluetoothWatch(link: Device["connection"]) {
+  return !!link && limitedBluetooth.has(link);
+}
+export function observeRadio(link: Link, reconnect?: ReconnectHandler, watchAvailable?: boolean) {
+  if (reconnect && watchAvailable === false) limitedBluetooth.add(link);
   if (reconnect) handlers.set(link, reconnect);
   const snapshot: { self?: number; primary?: boolean; lora?: boolean } = {};
   snapshots.set(link, snapshot);
@@ -200,6 +214,48 @@ function current(self: number, connectionId: number) {
   if (d.myNodeNum !== self || d.connectionId !== connectionId) throw Error("Radio ID");
   return { device: d, link: d.connection, lora: d.config.lora };
 }
+class ClosedPause extends Error {
+  constructor(readonly timedOutAt: number) {
+    super("Reconnect timeout");
+  }
+}
+
+// A Web Bluetooth chooser needs a click. Suspend the current operation with
+// no polling or background connects. Only a matching selection can wake it.
+function pauseForBluetooth(session: Session, id: number, record?: (event: BleEvent) => void) {
+  if (!record) throw Error("Reconnect timeout");
+  const conn = useDeviceStore
+    .getState()
+    .getSavedConnections()
+    .find((c) => c.id === id);
+  if (
+    conn?.type !== "bluetooth" ||
+    !conn.deviceId ||
+    conn.transport === "native" ||
+    !navigator.bluetooth?.requestDevice ||
+    conn.status !== "error" ||
+    !pending(session.self)
+  )
+    throw Error("Reconnect timeout");
+  record("paused");
+  const timedOutAt = Date.now();
+  // Manual restores have their own trace but belong to the existing session.
+  if (!session.restore || session.results.length) saveSession({ ...session, stopped: true });
+  return new Promise<number>((resolve, reject) => {
+    const paused = (until?: number) => {
+      if (useScan.getState().paused !== paused) return;
+      publish({
+        paused: undefined,
+        pausedSession: undefined,
+        left: until ? DISCOVERY_RECONNECT_MS / 1000 : 0,
+      });
+      if (until) resolve(until);
+      else reject(new ClosedPause(timedOutAt));
+    };
+    publish({ paused, pausedSession: session, left: 0 });
+  });
+}
+
 async function tune(session: Session, id: number, goal: Home) {
   const self = session.self;
   const before = current(self, id);
@@ -228,21 +284,20 @@ async function tune(session: Session, id: number, goal: Home) {
   }
   if (current(self, id)?.link !== before.link) throw Error("Radio disconnected");
   markExpectedDeviceReconnect(id, 0, DISCOVERY_RECONNECT_MS);
-  const deadline = Date.now() + DISCOVERY_RECONNECT_MS;
-  const cleanup = handlers.get(before.link)?.(
-    deadline,
-    true,
-    trace(session, restored ? "restore" : "tune", Preset[goal.modemPreset] ?? ""),
-  );
+  let deadline = Date.now() + DISCOVERY_RECONNECT_MS;
+  const handler = handlers.get(before.link);
+  const record =
+    handler && trace(session, restored ? "restore" : "tune", Preset[goal.modemPreset] ?? "");
+  const cleanup = handler && record ? handler(deadline, true, record) : undefined;
   let failure: unknown;
   void before.link.commitEditSettings().catch((e) => {
     if (!isExpectedRebootDisconnectError(e)) failure = e;
   });
   // Require a freshly configured connection, not a local optimistic config update.
 
-  publish({ waiting: { self, id }, left: DISCOVERY_RECONNECT_MS / 1000 });
+  publish({ waiting: { self, id, record }, left: DISCOVERY_RECONNECT_MS / 1000 });
   try {
-    while (Date.now() < deadline) {
+    while (true) {
       await sleep(500);
       if (failure) throw failure;
       const after = current(self, id);
@@ -250,9 +305,9 @@ async function tune(session: Session, id: number, goal: Home) {
         if (!restored && !matches(after.lora, goal)) throw Error("LoRa readback");
         return;
       }
+      if (Date.now() >= deadline) deadline = await pauseForBluetooth(session, id, record);
       publish({ left: Math.max(0, Math.ceil((deadline - Date.now()) / 1000)) });
     }
-    throw Error("Reconnect timeout");
   } finally {
     cleanup?.();
     publish({ outOfRange: false, waiting: undefined, left: 0 });
@@ -675,10 +730,10 @@ async function runScan(
             if (!temporary) throw Error("Radio / preset");
             // Keep the collector, but do not count offline seconds or subscribe
             // to a new transport until the node and RX-only profile are verified.
-            const deadline = Date.now() + DISCOVERY_RECONNECT_MS;
-            const cleanup = active
-              ? undefined
-              : handlers.get(radio.link)?.(deadline, false, trace(session, "listen", label));
+            let deadline = Date.now() + DISCOVERY_RECONNECT_MS;
+            const handler = !active ? handlers.get(radio.link) : undefined;
+            const record = handler && trace(session, "listen", label);
+            const cleanup = handler && record ? handler(deadline, false, record) : undefined;
             if (!active) markExpectedDeviceReconnect(id, 0, DISCOVERY_RECONNECT_MS);
             try {
               while (true) {
@@ -690,10 +745,10 @@ async function runScan(
                   since = Date.now();
                   break;
                 }
-                if (Date.now() >= deadline) throw Error("Reconnect timeout");
+                if (Date.now() >= deadline) deadline = await pauseForBluetooth(session, id, record);
                 publish({
                   phase: "tune",
-                  waiting: { id, self },
+                  waiting: { id, self, record },
                   left: Math.ceil((deadline - Date.now()) / 1000),
                   live: undefined,
                 });
@@ -783,9 +838,10 @@ async function runScan(
           home.snapshot &&
           !session.restore?.retried &&
           last?.phase === "restore" &&
-          last.events.at(-1)?.event === "timeout"
+          (last.events.at(-1)?.event === "timeout" || last.events.at(-1)?.event === "paused")
         ) {
-          lateTx = { self, id, start: session.start, home, until: Date.now() + 300000 };
+          const timedOutAt = e instanceof ClosedPause ? e.timedOutAt : Date.now();
+          lateTx = { self, id, start: session.start, home, until: timedOutAt + 300000 };
         }
       }
       if (recover && session.restore) {

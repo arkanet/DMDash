@@ -1,6 +1,7 @@
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import {
   Preset,
+  cancel,
   pending,
   scan,
   useScan,
@@ -201,6 +202,11 @@ it.each([
   "advertising reboot",
   "range until reboot",
   "permanent range error",
+  "resume after timeout",
+  "chooser crosses timeout",
+  "late restore picker",
+  "early advertisement",
+  "watch rejected while connected",
   "restore timeout TX off",
   "restore timeout TX on",
   "restore timeout expired",
@@ -228,11 +234,19 @@ it.each([
     gatt,
   }) as unknown as BluetoothDevice;
   const watches: AbortSignal[] = [];
-  if (mode === "advertising reboot") {
+  const rejectedWatch = mode === "watch rejected while connected";
+  if (mode === "advertising reboot" || mode === "early advertisement" || rejectedWatch) {
     Object.assign(bt, {
       watchAdvertisements: async ({ signal }: { signal: AbortSignal }) => {
         watches.push(signal);
-        setTimeout(() => bt.dispatchEvent(new Event("advertisementreceived")), 22000);
+        if (rejectedWatch && watches.length % 2)
+          throw new DOMException("Connected", "InvalidStateError");
+        if (mode === "early advertisement")
+          setTimeout(() => bt.dispatchEvent(new Event("advertisementreceived")), 500);
+        setTimeout(
+          () => bt.dispatchEvent(new Event("advertisementreceived")),
+          rejectedWatch ? 16000 : 22000,
+        );
       },
     });
   }
@@ -378,11 +392,17 @@ it.each([
         !requestDevice.mock.calls.length
       )
         throw new DOMException("Bluetooth Device is no longer in range.", "NotFoundError");
+      if (
+        ["resume after timeout", "chooser crosses timeout", "late restore picker"].includes(mode) &&
+        writes.length === (mode === "late restore picker" ? 5 : 2) &&
+        !requestDevice.mock.calls.length
+      )
+        throw new DOMException("Bluetooth Device is no longer in range.", "NotFoundError");
       if (writes.length) {
         if (mode === "slow reboot") await new Promise((resolve) => setTimeout(resolve, 24500));
-        if (mode === "advertising reboot") {
+        if (mode === "advertising reboot" || mode === "early advertisement" || rejectedWatch) {
           expect(watches.at(-1)?.aborted).toBe(false);
-          expect(Date.now() - committed).toBeGreaterThanOrEqual(22000);
+          expect(Date.now() - committed).toBeGreaterThanOrEqual(rejectedWatch ? 16000 : 22000);
         }
         if (
           mode === "permanent range error" ||
@@ -415,6 +435,7 @@ it.each([
   });
   vi.spyOn(MeshDevice.prototype, "commitEditSettings").mockImplementation(async () => {
     committed = Date.now();
+    if (mode === "early advertisement") expect(watches.length).toBe(writes.length);
     const previous = currentBt;
     if (mode === "stale GATT" && [2, 4].includes(writes.length)) {
       currentBt = Object.assign(new EventTarget(), {
@@ -451,18 +472,33 @@ it.each([
     const targets = [Preset.LONG_FAST, Preset.MEDIUM_FAST, Preset.MEDIUM_SLOW, Preset.SHORT_FAST];
     const task = scan(device(), targets, 120);
     await vi.advanceTimersByTimeAsync(249);
-    expect(open).toHaveBeenCalledOnce();
+    expect(open).toHaveBeenCalledTimes(mode === "range error without getDevices" ? 2 : 1);
     await vi.advanceTimersByTimeAsync(1000);
     expect(open).toHaveBeenCalledTimes(
-      ["advertising reboot", "missed disconnect", "permission lookup hangs"].includes(mode) ? 1 : 2,
+      [
+        "advertising reboot",
+        "early advertisement",
+        "watch rejected while connected",
+        "missed disconnect",
+        "permission lookup hangs",
+      ].includes(mode)
+        ? 1
+        : 2,
     );
     await vi.advanceTimersByTimeAsync(11750);
-    expect(open).toHaveBeenCalledTimes(mode === "advertising reboot" ? 1 : 2);
+    expect(open).toHaveBeenCalledTimes(
+      ["advertising reboot", "early advertisement", "watch rejected while connected"].includes(mode)
+        ? 1
+        : 2,
+    );
     if (mode === "hung" || mode === "permanent range error") {
       await vi.advanceTimersByTimeAsync(47002);
       expect(saved().status).toBe("error");
       expect(pending(42)).toBe(true);
-      expect(useScan.getState().latest?.bluetooth?.[0]?.events.at(-1)).toMatchObject({
+      expect(useScan.getState().paused).toBeDefined();
+      cancel();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(useScan.getState().latest?.bluetooth?.[0]?.events.at(-2)).toMatchObject({
         ms: 60000,
         event: "timeout",
       });
@@ -483,8 +519,58 @@ it.each([
       await vi.advanceTimersByTimeAsync(500);
       expect(saved().status).toBe("configured");
       expect(requestDevice).toHaveBeenCalledOnce();
+    } else if (
+      ["resume after timeout", "chooser crosses timeout", "late restore picker"].includes(mode)
+    ) {
+      const restore = mode === "late restore picker";
+      await vi.advanceTimersByTimeAsync(restore ? 545000 : 160000);
+      const n = restore ? 5 : 2;
+      expect(writes).toHaveLength(n);
+      let selection: Promise<boolean> | undefined;
+      let finish!: (device: BluetoothDevice) => void;
+      if (mode === "chooser crosses timeout") {
+        requestDevice.mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              finish = resolve;
+            }),
+        );
+        selection = result.current.reselectBluetooth(conn.id);
+      }
+      await vi.advanceTimersByTimeAsync(20000);
+      expect(useScan.getState().paused).toBeDefined();
+      expect(useScan.getState().phase).toBe(restore ? "restore" : "tune");
+      const count = open.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(402000);
+      expect(open).toHaveBeenCalledTimes(count);
+      if (selection) {
+        finish(bt);
+        expect(await selection).toBe(true);
+      } else {
+        requestDevice.mockResolvedValueOnce({ id: "unrelated" });
+        expect(await result.current.reselectBluetooth(conn.id)).toBe(false);
+        expect(useScan.getState().paused).toBeDefined();
+        expect(open).toHaveBeenCalledTimes(count);
+        expect(await result.current.reselectBluetooth(conn.id)).toBe(true);
+      }
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(useScan.getState().paused).toBeUndefined();
+      expect(writes).toHaveLength(n);
+      await vi.advanceTimersByTimeAsync(420000);
+      const latest = useScan.getState().latest!;
+      expect(latest.results.map((r) => r.seconds)).toEqual([120, 120, 120, 120]);
+      expect(writes.map((r) => r.modemPreset)).toEqual([...targets, Preset.MEDIUM_FAST]);
+      expect(latest.restore).toMatchObject({ verified: true, observedTx: true });
+      expect(latest.bluetooth?.[n - 1]?.events.map((e) => e.event)).toEqual(
+        expect.arrayContaining(["timeout", "paused", "manual", "configured"]),
+      );
+      expect(latest.stopped).toBe(false);
+      expect(pending(42)).toBe(false);
     } else if (mode.startsWith("restore timeout")) {
       await vi.advanceTimersByTimeAsync(560000);
+      expect(useScan.getState().paused).toBeDefined();
+      cancel();
+      await vi.advanceTimersByTimeAsync(1);
       expect(writes).toHaveLength(5);
       expect(pending(42)).toBe(true);
       const history = () => JSON.parse(localStorage.getItem(historyKey(42))!);
@@ -570,8 +656,8 @@ it.each([
           "MEDIUM_FAST",
         ]);
         expect(trace?.at(-1)?.phase).toBe("restore");
-        if (mode === "advertising reboot") {
-          expect(watches).toHaveLength(5);
+        if (mode === "advertising reboot" || mode === "early advertisement" || rejectedWatch) {
+          expect(watches).toHaveLength(rejectedWatch ? 10 : 5);
           expect(watches.every((s) => s.aborted)).toBe(true);
           expect(trace?.every((t) => t.events.some((e) => e.event === "advertisement"))).toBe(true);
         }

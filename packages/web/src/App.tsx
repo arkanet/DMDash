@@ -274,7 +274,13 @@ export function App() {
   const hasUsableDevice = isUsableDevice(device);
   const expectedReconnectUntil = selectedDeviceConnection?.expectedReconnectUntil ?? 0;
   const expectedReconnectConnectionId = selectedDeviceConnection?.id;
-  const isHoldingExpectedReconnect = !hasUsableDevice && expectedReconnectUntil > Date.now();
+  // Discovery owns its reconnect dialog, even after automatic BLE attempts
+  // have stopped. The global redirect must not unmount the active scan.
+  const discoveryWaiting = useScan((s) => (s.waiting?.record ? s.waiting.id : undefined));
+  const holdingDiscovery =
+    discoveryWaiting != null && discoveryWaiting === expectedReconnectConnectionId;
+  const isHoldingExpectedReconnect =
+    !hasUsableDevice && (holdingDiscovery || expectedReconnectUntil > Date.now());
   const isHoldingLocalReconnect =
     !hasUsableDevice &&
     selectedDeviceConnection?.status === "reconnecting" &&
@@ -309,7 +315,7 @@ export function App() {
       return;
     }
 
-    if (!expectedReconnectConnectionId || !expectedReconnectUntil) {
+    if (holdingDiscovery || !expectedReconnectConnectionId || !expectedReconnectUntil) {
       return;
     }
 
@@ -353,6 +359,7 @@ export function App() {
   }, [
     expectedReconnectConnectionId,
     expectedReconnectUntil,
+    holdingDiscovery,
     hasUsableDevice,
     isConnectionsRoute,
     isPublicStandaloneRoute,

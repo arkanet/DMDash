@@ -10,6 +10,7 @@ import { rank, type Result } from "./collect";
 import {
   cancel,
   historyKey,
+  lacksBluetoothWatch,
   expectedTx,
   matches,
   options,
@@ -76,6 +77,7 @@ function Summary({ result: r }: { result: Result }) {
 function BluetoothRetry({ id, it }: { id: number; it: boolean }) {
   const { connections, reselectBluetooth } = useConnections();
   const outOfRange = useScan((s) => s.outOfRange);
+  const paused = useScan((s) => !!s.paused);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const conn = connections.find((c) => c.id === id);
@@ -90,13 +92,17 @@ function BluetoothRetry({ id, it }: { id: number; it: boolean }) {
   return (
     <div className="space-y-2">
       <p className="text-sm">
-        {outOfRange
+        {paused
           ? it
-            ? "Il browser non vede la radio. Al termine del riavvio puoi riselezionarla qui. Il tentativo automatico continua."
-            : "The browser cannot see the radio. Once it restarts you can select it here. Automatic retries continue."
-          : it
-            ? "Se il riaggancio si blocca, riseleziona la stessa radio senza ricaricare la pagina."
-            : "If reconnection stalls, reselect the same radio without reloading the page."}
+            ? "Tentativi automatici terminati. Seleziona la stessa radio per continuare da qui. Il tempo di attesa non conta come ascolto."
+            : "Automatic attempts stopped. Select the same radio to continue here. Waiting time is excluded from listening."
+          : outOfRange
+            ? it
+              ? "Il browser non vede la radio. Al termine del riavvio puoi riselezionarla qui. Il tentativo automatico continua."
+              : "The browser cannot see the radio. Once it restarts you can select it here. Automatic retries continue."
+            : it
+              ? "Se il riaggancio si blocca, riseleziona la stessa radio senza ricaricare la pagina."
+              : "If reconnection stalls, reselect the same radio without reloading the page."}
       </p>
       <Button
         disabled={busy}
@@ -111,7 +117,13 @@ function BluetoothRetry({ id, it }: { id: number; it: boolean }) {
           }
         }}
       >
-        {it ? "Riseleziona la radio Bluetooth" : "Reselect Bluetooth radio"}
+        {paused
+          ? it
+            ? "Ricollega e continua"
+            : "Reconnect and continue"
+          : it
+            ? "Riseleziona la radio Bluetooth"
+            : "Reselect Bluetooth radio"}
       </Button>
       {failed && (
         <p role="alert">
@@ -202,9 +214,10 @@ export function RestoreNotice({ device }: { device: Device }) {
 }
 
 export function ScanProgress() {
-  const { phase, left, label, live, step, waiting, stopping, retryTx } = useScan();
+  const { phase, left, label, live, step, waiting, stopping, retryTx, paused } = useScan();
   const { i18n } = useTranslation();
   const it = i18n.language.startsWith("it");
+  const pausedSession = useScan((s) => s.pausedSession);
   const dialog = useRef<HTMLDialogElement>(null);
   const active = phase !== "idle";
   useEffect(() => {
@@ -225,15 +238,19 @@ export function ScanProgress() {
         Local Mesh Discovery {step} · {label}
       </h2>
       <p role="status">
-        {phase === "listen"
-          ? (it ? "Ascolto" : "Listening") + " · " + left + " s"
-          : phase === "restore"
-            ? it
-              ? "Ripristino in corso"
-              : "Restoring"
-            : it
-              ? "Riconnessione e verifica del preset"
-              : "Reconnecting and verifying preset"}
+        {paused
+          ? it
+            ? "In pausa · Bluetooth scollegato"
+            : "Paused · Bluetooth disconnected"
+          : phase === "listen"
+            ? (it ? "Ascolto" : "Listening") + " · " + left + " s"
+            : phase === "restore"
+              ? it
+                ? "Ripristino in corso"
+                : "Restoring"
+              : it
+                ? "Riconnessione e verifica del preset"
+                : "Reconnecting and verifying preset"}
       </p>
       {retryTx && (
         <p role="status">
@@ -246,7 +263,17 @@ export function ScanProgress() {
         <>
           <p>
             !{waiting.self.toString(16)} ·{" "}
-            {it ? "Attendo i dati della radio" : "Waiting for radio settings"} · {left} s
+            {paused ? (
+              it ? (
+                "Ripristino da verificare"
+              ) : (
+                "Restore pending"
+              )
+            ) : (
+              <>
+                {it ? "Attendo i dati della radio" : "Waiting for radio settings"} · {left} s
+              </>
+            )}
           </p>
           {left <= DISCOVERY_RECONNECT_MS / 1000 - 10 && <BluetoothRetry id={waiting.id} it={it} />}
         </>
@@ -259,20 +286,43 @@ export function ScanProgress() {
         </p>
       )}
       {live && <Summary result={live} />}
-      <Button disabled={phase === "restore" || stopping} onClick={cancel}>
-        {it ? "Interrompi" : "Stop"}
-      </Button>
+      {pausedSession && <BluetoothReport session={pausedSession} it={it} />}
+      {paused ? (
+        <Button variant="outline" onClick={cancel}>
+          {it ? "Chiudi e conserva il backup" : "Close and keep backup"}
+        </Button>
+      ) : (
+        <Button disabled={phase === "restore" || stopping} onClick={cancel}>
+          {it ? "Interrompi" : "Stop"}
+        </Button>
+      )}
     </dialog>
   );
 }
 
-function exportSession(session: Session) {
+function BluetoothReport({ session, it }: { session: Session; it: boolean }) {
+  if (!session.bluetooth?.length) return null;
+  return (
+    <Button className="mt-2" variant="outline" onClick={() => exportSession(session, true)}>
+      {it ? "Esporta diagnostica BLE" : "Export BLE diagnostics"}
+    </Button>
+  );
+}
+
+function exportSession(session: Session, diagnostics = false) {
+  const data = diagnostics
+    ? {
+        bluetooth: session.bluetooth,
+        restore: session.restore,
+        listeningComplete: session.listeningComplete,
+      }
+    : session;
   const url = URL.createObjectURL(
-    new Blob([JSON.stringify(session, null, 2)], { type: "application/json" }),
+    new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }),
   );
   const a = document.createElement("a");
   a.href = url;
-  a.download = "discovery-" + session.start + ".json";
+  a.download = (diagnostics ? "discovery-ble-" : "discovery-") + session.start + ".json";
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
@@ -405,6 +455,13 @@ export default function Discovery() {
               </label>
             ))}
           </fieldset>
+          {writing && lacksBluetoothWatch(d.connection) && (
+            <p className="text-amber-700 dark:text-amber-300">
+              {it
+                ? "Questo browser non può rilevare gli annunci Bluetooth della radio. Se il riaggancio automatico fallisce dopo il riavvio, usa «Ricollega e continua» senza ricaricare la pagina."
+                : "This browser cannot watch the radio’s Bluetooth advertisements. If automatic reconnection fails after a reboot, choose “Reconnect and continue” without reloading."}
+            </p>
+          )}
           {writing && custom && primary?.settings && (
             <p>
               {it
@@ -539,7 +596,8 @@ export default function Discovery() {
           ))}
           <Button className="mt-2" onClick={() => exportSession(s)}>
             Export JSON
-          </Button>
+          </Button>{" "}
+          <BluetoothReport session={s} it={it} />
         </details>
       ))}
       {sessions.length > 0 && (
