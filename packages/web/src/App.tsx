@@ -420,7 +420,7 @@ export function App() {
                 type="button"
                 className="underline disabled:opacity-60"
                 disabled={!ready(device)}
-                onClick={() => void scan(device, [], 0, true)}
+                onClick={() => void scan(device, [], 0, { recover: true })}
               >
                 Restore / Ripristina
               </button>

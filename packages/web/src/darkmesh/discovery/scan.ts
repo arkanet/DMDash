@@ -65,31 +65,33 @@ export function observeRadio(link: Link) {
     if (config.payloadVariant.case === "lora") snapshot.lora = true;
   });
 }
-export function ready(d: Device) {
-  const snapshot = d.connection && snapshots.get(d.connection);
-  if (!snapshot?.primary || !snapshot.lora || snapshot.self !== d.myNodeNum) return false;
+// A preset changes only the LoRa config. The firmware keeps the channel
+// name and key and derives the automatic slot from the active CH0 name.
+export function scanBlocker(d: Device) {
+  const link = d.connection;
+  if (!link || d.connectionId == null || !d.myNodeNum || d.connectionPhase !== "configured")
+    return "offline";
+  const snapshot = snapshots.get(link);
+  if (unverified.has(link) || snapshot?.self !== d.myNodeNum) return "reconnect";
   const primary = d.channels.get(0);
-  const ch = primary?.settings;
+  if (
+    !snapshot.primary ||
+    primary?.role !== Protobuf.Channel.Channel_Role.PRIMARY ||
+    !primary.settings
+  )
+    return "primary";
   const lora = d.config.lora;
-  return !!(
-    d.connectionId &&
-    d.myNodeNum &&
-    d.connectionPhase === "configured" &&
-    d.connection &&
-    !d.pendingSettingsChanges &&
-    !d.changeRegistry.changes.size &&
-    primary?.role === Protobuf.Channel.Channel_Role.PRIMARY &&
-    ch &&
-    ch.name === "" &&
-    ch.psk.length === 1 &&
-    ch.psk[0] === 1 &&
-    !ch.$unknown?.length &&
-    lora?.region &&
-    lora.usePreset &&
-    lora.channelNum <= 255 &&
-    !!Preset[lora.modemPreset] &&
-    !lora.overrideFrequency
-  );
+  if (!snapshot.lora || !lora) return "config";
+  if (d.pendingSettingsChanges || d.changeRegistry.changes.size) return "changes";
+  if (!lora.region) return "region";
+  if (!lora.usePreset || !Preset[lora.modemPreset]) return "preset";
+  if (lora.overrideFrequency) return "frequency";
+  if (lora.channelNum > 255) return "slot";
+  return undefined;
+}
+
+export function ready(d: Device) {
+  return !scanBlocker(d);
 }
 function profile({ modemPreset, txEnabled, channelNum, region }: LoRa): Home {
   return { modemPreset, txEnabled, channelNum, region };
@@ -111,9 +113,9 @@ function current(self: number, connectionId: number) {
 }
 async function tune(self: number, id: number, goal: Home) {
   const before = current(self, id);
+  if (before && unverified.has(before.link)) throw Error("Reconnect required");
   if (!before || !ready(before.device) || before.lora.region !== goal.region)
     throw Error("LoRa / CH0");
-  if (unverified.has(before.link)) throw Error("Reconnect required");
   if (matches(before.lora, goal)) return;
   unverified.add(before.link);
   const value = create(Protobuf.Config.Config_LoRaConfigSchema, { ...before.lora, ...goal });
@@ -150,8 +152,18 @@ async function tune(self: number, id: number, goal: Home) {
   throw Error("Reconnect timeout");
 }
 
-export async function scan(d: Device, targets: number[], seconds: number, recover = false) {
-  if (useScan.getState().phase !== "idle" || !d.myNodeNum || !d.connectionId) return;
+export function usesCustomPrimary(d: Device) {
+  const ch = d.channels.get(0)?.settings;
+  return !ch || ch.name !== "" || ch.psk.length !== 1 || ch.psk[0] !== 1 || !!ch.$unknown?.length;
+}
+
+export async function scan(
+  d: Device,
+  targets: number[],
+  seconds: number,
+  { recover, allowCustomPrimary }: { recover?: boolean; allowCustomPrimary?: boolean } = {},
+) {
+  if (useScan.getState().phase !== "idle" || !d.myNodeNum || d.connectionId == null) return;
   const self = d.myNodeNum,
     id = d.connectionId;
   const session: Session = { self, start: Date.now(), results: [], stopped: false };
@@ -168,6 +180,7 @@ export async function scan(d: Device, targets: number[], seconds: number, recove
     const start = current(self, id);
     if (!start) throw Error("Radio offline");
     if (recover) {
+      if (start.link !== d.connection || !ready(start.device)) throw Error("CH0 / LoRa");
       const saved: Home = JSON.parse(localStorage.getItem(key(self)) ?? "null");
       if (
         !saved ||
@@ -192,7 +205,8 @@ export async function scan(d: Device, targets: number[], seconds: number, recove
     )
       throw Error("Scan settings");
     if (targets.length) {
-      if (!ready(start.device)) throw Error("CH0 / LoRa");
+      if (start.link !== d.connection || !ready(start.device)) throw Error("CH0 / LoRa");
+      if (usesCustomPrimary(start.device) && !allowCustomPrimary) throw Error("Confirm CH0");
       const original = profile(start.lora);
       localStorage.setItem(key(self), JSON.stringify(original));
       home = original;

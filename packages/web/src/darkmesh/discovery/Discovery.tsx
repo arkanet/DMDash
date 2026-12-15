@@ -10,11 +10,39 @@ import {
   options,
   pending,
   Preset,
-  ready,
+  scanBlocker,
   scan,
   useScan,
+  usesCustomPrimary,
   type Session,
 } from "./scan";
+
+const blockers = {
+  offline: ["Attendi la connessione alla radio.", "Wait for the radio to connect."],
+  reconnect: [
+    "Riconnetti la radio per verificarne la configurazione.",
+    "Reconnect the radio to verify its configuration.",
+  ],
+  primary: [
+    "CH0 primario non disponibile. Controlla i canali e riconnetti la radio.",
+    "Primary CH0 unavailable. Check channels and reconnect the radio.",
+  ],
+  config: [
+    "Configurazione LoRa non ricevuta. Riconnetti la radio.",
+    "LoRa configuration missing. Reconnect the radio.",
+  ],
+  changes: ["Salva o annulla le modifiche in sospeso.", "Save or discard pending changes."],
+  region: ["Imposta la regione nelle impostazioni LoRa.", "Set the region in LoRa settings."],
+  preset: [
+    "Attiva un preset standard nelle impostazioni LoRa.",
+    "Enable a standard preset in LoRa settings.",
+  ],
+  frequency: [
+    "Disattiva la frequenza forzata nelle impostazioni LoRa.",
+    "Disable the frequency override in LoRa settings.",
+  ],
+  slot: ["Lo slot di frequenza supera il limite di 255.", "The frequency slot exceeds 255."],
+};
 
 function number(n?: number) {
   return n == null ? "—" : n.toFixed(1);
@@ -108,15 +136,29 @@ export default function Discovery() {
   const it = i18n.language.startsWith("it");
   const navigate = useNavigate();
   const [chosen, setChosen] = useState<number[]>([]);
-  const [confirmed, setConfirmed] = useState(false);
+  const [approval, authorize] = useState<{
+    link: typeof d.connection;
+    primary: ReturnType<typeof d.channels.get>;
+  }>();
   const [seconds, setSeconds] = useState(60);
   const [saved, setSaved] = useState(() => history(self));
   useEffect(() => {
     setSaved(history(self));
-    setConfirmed(false);
+    authorize(undefined);
   }, [self, latest]);
   const needsRestore = pending(self);
-  const available = ready(d);
+  const blocker = scanBlocker(d);
+  const available = !blocker;
+  const primary = d.channels.get(0);
+  const custom = usesCustomPrimary(d);
+  const confirmed =
+    available && !!approval && approval.link === d.connection && approval.primary === primary;
+  useEffect(() => {
+    if (!available) authorize(undefined);
+  }, [available, d.connection]);
+  useEffect(() => {
+    setChosen([]);
+  }, [self]);
   const writing = chosen.length > 0;
   const sessions =
     latest?.self === self && saved[0]?.start !== latest.start ? [latest, ...saved] : saved;
@@ -127,6 +169,18 @@ export default function Discovery() {
         {it ? "Radio locale" : "Local radio"} · !{self.toString(16)} ·{" "}
         {lora?.usePreset ? Preset[lora.modemPreset] : "Custom"} · {lora?.channelNum || "Auto"}
       </p>
+      {blocker && phase === "idle" && (
+        <p role="status" className="text-amber-700 dark:text-amber-300">
+          {needsRestore
+            ? it
+              ? "Ripristino in attesa. "
+              : "Restore pending. "
+            : it
+              ? "Scansione in attesa. "
+              : "Scan pending. "}
+          {blockers[blocker][it ? 0 : 1]}
+        </p>
+      )}
       {needsRestore ? (
         <div className="space-y-2 text-amber-600 dark:text-amber-300">
           <p role="alert">
@@ -136,7 +190,7 @@ export default function Discovery() {
           </p>
           <Button
             disabled={!available || phase !== "idle"}
-            onClick={() => void scan(d, [], 0, true)}
+            onClick={() => void scan(d, [], 0, { recover: true })}
           >
             {it ? "Verifica e ripristina" : "Check and restore"}
           </Button>
@@ -149,7 +203,7 @@ export default function Discovery() {
               : "Leave all presets unchecked to monitor the current channels without changing the radio."}
           </p>
           <fieldset
-            disabled={!available || phase !== "idle"}
+            disabled={phase !== "idle"}
             className="flex flex-wrap gap-2 disabled:opacity-50"
           >
             <legend className="mb-2 font-semibold">
@@ -158,34 +212,36 @@ export default function Discovery() {
             {options.map((p) => (
               <label
                 key={p}
-                className="flex items-center gap-2 rounded-lg border border-zinc-500/60 px-3 py-2"
+                className="flex cursor-pointer items-center gap-2 rounded-lg border border-zinc-500/60 px-3 py-2 has-checked:border-teal-500 has-checked:bg-teal-500/10"
               >
                 <input
                   type="checkbox"
                   checked={chosen.includes(p)}
                   onChange={(e) => {
                     setChosen(e.target.checked ? [...chosen, p] : chosen.filter((x) => x !== p));
-                    setConfirmed(false);
+                    authorize(undefined);
                   }}
                 />
                 {Preset[p]}
               </label>
             ))}
           </fieldset>
-          {!available && (
+          {writing && custom && primary?.settings && (
             <p>
               {it
-                ? "Per cambiare preset servono CH0 pubblico predefinito, regione impostata, preset standard, frequenza automatica e nessuna modifica in sospeso."
-                : "Switching requires default public CH0, configured region, standard preset, automatic frequency and no unsaved changes."}
+                ? "CH0 personalizzato. La scansione usa solo questo canale e ne conserva nome e chiave. Potresti non ricevere la mesh pubblica."
+                : "Custom CH0. The scan uses only this channel and keeps its name and key. You may miss public mesh traffic."}
             </p>
           )}
-          {writing && (
+          {writing && available && phase === "idle" && (
             <label className="flex items-start gap-2 text-amber-700 dark:text-amber-300">
               <input
                 className="mt-1"
                 type="checkbox"
                 checked={confirmed}
-                onChange={(e) => setConfirmed(e.target.checked)}
+                onChange={(e) =>
+                  authorize(e.target.checked ? { link: d.connection, primary } : undefined)
+                }
               />
               {it
                 ? "Autorizzo la scrittura temporanea dei preset con slot automatico e TX disattivata. La radio si riavvierà. Tengo la pagina aperta fino alla verifica del ripristino."
@@ -209,13 +265,15 @@ export default function Discovery() {
               disabled={
                 !self ||
                 !d.connection ||
+                d.connectionId == null ||
+                d.connectionPhase !== "configured" ||
                 !lora ||
                 phase !== "idle" ||
                 (writing && (!confirmed || !available))
               }
               onClick={() => {
-                setConfirmed(false);
-                void scan(d, chosen, seconds);
+                authorize(undefined);
+                void scan(d, chosen, seconds, { allowCustomPrimary: custom && confirmed });
               }}
             >
               {writing ? (it ? "Avvia scansione" : "Start scan") : it ? "Ascolta" : "Listen"}

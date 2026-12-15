@@ -3,7 +3,7 @@ import { Protobuf } from "@meshtastic/core";
 import { useDeviceStore, useAppStore, type Device } from "@core/stores";
 import { afterEach, beforeEach, it, expect, vi } from "vitest";
 import { collector, median, rank } from "./collect";
-import { observeRadio, cancel, scan, pending, ready, useScan } from "./scan";
+import { observeRadio, cancel, scan, pending, ready, scanBlocker, useScan } from "./scan";
 
 const packet = (from: number, id: number, extra = {}) =>
   create(Protobuf.Mesh.MeshPacketSchema, {
@@ -114,9 +114,9 @@ afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
-it("does not retune a private primary, and listens without writes", async () => {
+it("requires consent for a custom primary and listens without writes", async () => {
   d.channels.get(0)!.settings!.name = "private";
-  expect(ready(d)).toBe(false);
+  expect(ready(d)).toBe(true);
   await scan(d, [4], 10);
   expect(writes).toHaveLength(0);
   const job = scan(d, [], 10);
@@ -146,7 +146,7 @@ it("rejects stale config after timeout and allows recovery on a fresh connection
   expect(useScan.getState().error).toContain("Reconnect");
   d = { ...d, config: { ...d.config, lora: writes[0] }, connection: link() };
   reconnect = true;
-  const restore = scan(d, [], 0, true);
+  const restore = scan(d, [], 0, { recover: true });
   await vi.advanceTimersByTimeAsync(1000);
   await restore;
   expect(pending(42)).toBe(false);
@@ -169,4 +169,47 @@ it("never restores to a different radio on the same connection", async () => {
   expect(writes).toHaveLength(1);
   expect(pending(42)).toBe(true);
   expect(pending(999)).toBe(false);
+});
+
+it("scans with a confirmed custom CH0 and restores MEDIUM_FAST slot 1 without editing channels", async () => {
+  const ch = d.channels.get(0)!.settings!;
+  ch.name = "Test";
+  ch.psk = new Uint8Array(32).fill(7);
+  const original = { name: ch.name, psk: ch.psk.slice() };
+  const medium = Protobuf.Config.Config_LoRaConfig_ModemPreset.MEDIUM_FAST;
+  Object.assign(d.config.lora!, { modemPreset: medium, channelNum: 1 });
+  const job = scan(d, [0, medium], 30, { allowCustomPrimary: true });
+  await vi.advanceTimersByTimeAsync(63000);
+  await job;
+  expect(writes).toMatchObject([
+    { modemPreset: 0, channelNum: 0, txEnabled: false },
+    { modemPreset: medium, channelNum: 0, txEnabled: false },
+    { modemPreset: medium, channelNum: 1, txEnabled: true },
+  ]);
+  expect(ch).toMatchObject(original);
+  expect(pending(42)).toBe(false);
+  expect(useScan.getState().error).toBe("");
+});
+
+it("reports why retuning is unavailable and never commits when blocked", async () => {
+  const lora = d.config.lora!;
+  lora.overrideFrequency = 868;
+  expect(scanBlocker(d)).toBe("frequency");
+  await scan(d, [0], 30, { allowCustomPrimary: true });
+  lora.overrideFrequency = 0;
+  lora.usePreset = false;
+  expect(scanBlocker(d)).toBe("preset");
+  lora.usePreset = true;
+  lora.region = 0;
+  expect(scanBlocker(d)).toBe("region");
+  lora.region = 3;
+  d.pendingSettingsChanges = true;
+  expect(scanBlocker(d)).toBe("changes");
+  await scan(d, [0], 30, { allowCustomPrimary: true });
+  d.pendingSettingsChanges = false;
+  d.channels.clear();
+  expect(scanBlocker(d)).toBe("primary");
+  await scan(d, [0], 30, { allowCustomPrimary: true });
+  expect(writes).toHaveLength(0);
+  expect(pending(42)).toBe(false);
 });

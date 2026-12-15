@@ -20,7 +20,7 @@ export function median(values: number[]) {
   return (sorted[middle]! + sorted[Math.floor((sorted.length - 1) / 2)]!) / 2;
 }
 
-export function collector(self: number, publicOnly: boolean) {
+export function collector(self: number, primaryOnly: boolean) {
   const seen = new Set<string>();
   const stations = new Map<number, Station>();
   const metrics = new Map<number, Sample[]>();
@@ -41,7 +41,7 @@ export function collector(self: number, publicOnly: boolean) {
       p.from === self ||
       p.viaMqtt ||
       p.payloadVariant.case !== "decoded" ||
-      (publicOnly && p.channel !== 0)
+      (primaryOnly && p.channel !== 0)
     )
       return;
     if (p.id) {
