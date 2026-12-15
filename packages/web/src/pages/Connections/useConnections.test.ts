@@ -193,6 +193,9 @@ it.each([
   "manual",
   "missed disconnect",
   "stale GATT",
+  "late TX off",
+  "wrong reply id",
+  "missing readback",
   "range error without getDevices",
   "permission lookup hangs",
   "slow config",
@@ -249,6 +252,47 @@ it.each([
       toDevice: new WritableStream<Uint8Array>({
         async write(bytes) {
           const request = fromBinary(Protobuf.Mesh.ToRadioSchema, bytes).payloadVariant;
+          if (request.case === "packet") {
+            if (mode === "missing readback") return;
+            const sent = request.value;
+            expect(sent.to).toBe(42);
+            expect(sent.payloadVariant.case).toBe("decoded");
+            if (sent.payloadVariant.case !== "decoded") return;
+            expect(
+              fromBinary(Protobuf.Admin.AdminMessageSchema, sent.payloadVariant.value.payload)
+                .payloadVariant,
+            ).toEqual({
+              case: "getConfigRequest",
+              value: Protobuf.Admin.AdminMessage_ConfigType.LORA_CONFIG,
+            });
+            if (mode === "late TX off" && writes.length === 5) lora = { ...lora, txEnabled: false };
+            const response = toBinary(
+              Protobuf.Admin.AdminMessageSchema,
+              create(Protobuf.Admin.AdminMessageSchema, {
+                payloadVariant: {
+                  case: "getConfigResponse",
+                  value: { payloadVariant: { case: "lora", value: lora } },
+                },
+              }),
+            );
+            push({
+              case: "packet",
+              value: create(Protobuf.Mesh.MeshPacketSchema, {
+                from: 42,
+                to: 42,
+                id: 112233,
+                payloadVariant: {
+                  case: "decoded",
+                  value: {
+                    portnum: Protobuf.Portnums.PortNum.ADMIN_APP,
+                    payload: response,
+                    requestId: mode === "wrong reply id" ? sent.id + 1 : sent.id,
+                  },
+                },
+              }),
+            });
+            return;
+          }
           if (request.case !== "wantConfigId") return;
           const nonce = request.value;
           nonces.push(nonce);
@@ -397,31 +441,63 @@ it.each([
       expect(requestDevice).toHaveBeenCalledTimes(mode === "manual" ? 1 : 0);
       expect(nonces[0]).toBe(saved().meshDeviceId);
       expect(nonces.slice(1).every((n) => n === 69420)).toBe(true);
-      expect(nonces).toHaveLength(["silent config", "incomplete config"].includes(mode) ? 8 : 6);
-      expect(useScan.getState().error).toBe("");
-      const trace = useScan.getState().latest?.bluetooth;
-      expect(trace?.map((t) => t.preset)).toEqual([
-        "LONG_FAST",
-        "MEDIUM_FAST",
-        "MEDIUM_SLOW",
-        "SHORT_FAST",
-        "MEDIUM_FAST",
-      ]);
-      expect(trace?.at(-1)?.phase).toBe("restore");
-      expect(trace?.every((t) => t.events.at(-1)?.event === "configured")).toBe(true);
-      for (const index of [1, 3]) {
-        const codes = trace?.[index]?.events.map((e) => e.event);
-        if (mode === "silent config") expect(codes).toContain("config-stalled");
-        if (mode === "incomplete config") expect(codes).toContain("config-incomplete");
-        if (mode === "range error without getDevices") expect(codes).toContain("out-of-range");
+      if (mode === "wrong reply id" || mode === "missing readback") {
+        expect(useScan.getState().error).toContain("LoRa verification timeout");
+        expect(pending(42)).toBe(true);
+        expect(useScan.getState().restored).toBeUndefined();
+        expect(useScan.getState().latest?.restore?.verified).toBe(false);
+        expect(writes).toHaveLength(5);
+      } else if (mode === "late TX off") {
+        expect(writes).toHaveLength(6);
+        expect(writes[5]).toMatchObject({
+          txEnabled: true,
+          modemPreset: Preset.MEDIUM_FAST,
+          channelNum: 1,
+        });
+        expect(useScan.getState().latest?.restore).toMatchObject({
+          retried: true,
+          verified: true,
+          observedTx: true,
+        });
+        expect(pending(42)).toBe(false);
+      } else {
+        expect(nonces).toHaveLength(["silent config", "incomplete config"].includes(mode) ? 8 : 6);
+        expect(useScan.getState().error).toBe("");
+        const trace = useScan.getState().latest?.bluetooth;
+        expect(trace?.map((t) => t.preset)).toEqual([
+          "LONG_FAST",
+          "MEDIUM_FAST",
+          "MEDIUM_SLOW",
+          "SHORT_FAST",
+          "MEDIUM_FAST",
+        ]);
+        expect(trace?.at(-1)?.phase).toBe("restore");
+        expect(trace?.every((t) => t.events.at(-1)?.event === "configured")).toBe(true);
+        expect(open.mock.calls.filter((call) => call[2])).toHaveLength(
+          ["silent config", "incomplete config", "range error without getDevices"].includes(mode)
+            ? 2
+            : 0,
+        );
+        expect(useScan.getState().latest?.restore).toEqual({
+          expectedTx: true,
+          observedTx: true,
+          retried: false,
+          verified: true,
+        });
+        for (const index of [1, 3]) {
+          const codes = trace?.[index]?.events.map((e) => e.event);
+          if (mode === "silent config") expect(codes).toContain("config-stalled");
+          if (mode === "incomplete config") expect(codes).toContain("config-incomplete");
+          if (mode === "range error without getDevices") expect(codes).toContain("out-of-range");
+        }
+        expect(writes.map((r) => r.modemPreset)).toEqual([...targets, Preset.MEDIUM_FAST]);
+        expect(writes.slice(0, 4).every((r) => !r.txEnabled && !r.channelNum)).toBe(true);
+        expect(useScan.getState().latest?.results.map((r) => r.seconds)).toEqual([
+          120, 120, 120, 120,
+        ]);
+        expect(pending(42)).toBe(false);
+        expect(saved().status).toBe("configured");
       }
-      expect(writes.map((r) => r.modemPreset)).toEqual([...targets, Preset.MEDIUM_FAST]);
-      expect(writes.slice(0, 4).every((r) => !r.txEnabled && !r.channelNum)).toBe(true);
-      expect(useScan.getState().latest?.results.map((r) => r.seconds)).toEqual([
-        120, 120, 120, 120,
-      ]);
-      expect(pending(42)).toBe(false);
-      expect(saved().status).toBe("configured");
     }
     await task;
     await result.current.removeConnection(conn.id);

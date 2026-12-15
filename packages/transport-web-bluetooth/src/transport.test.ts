@@ -159,6 +159,9 @@ function stubWebBluetooth() {
 
   // helper actions for tests/contract
   return {
+    device: fakeDevice,
+    service: primaryService,
+    queueWithoutNotification: (u8: Uint8Array) => incomingQueue.push(u8),
     pushIncoming: (u8: Uint8Array) => {
       incomingQueue.push(u8);
       charEmitter.dispatchEvent(new Event("characteristicvaluechanged"));
@@ -384,4 +387,31 @@ it("does not discover stale services if a canceled GATT connection eventually re
   finish(server);
   await expect(opening).rejects.toMatchObject({ name: "AbortError" });
   expect(lookup).not.toHaveBeenCalled();
+});
+
+it("drains the data characteristic on a fallback link without notifications and stops polling on disconnect", async () => {
+  vi.useFakeTimers();
+  const ble = stubWebBluetooth();
+  try {
+    const lookup = vi.spyOn(ble.service, "getCharacteristic");
+    const transport = await TransportWebBluetooth.createFromDevice(ble.device, undefined, true);
+    const reader = transport.fromDevice.getReader();
+    expect(lookup.mock.calls.map((call) => call[0])).toEqual([
+      TransportWebBluetooth.ToRadioUuid,
+      TransportWebBluetooth.FromRadioUuid,
+    ]);
+    await reader.read();
+    await reader.read();
+    const data = new Uint8Array([9, 10, 11]);
+    ble.queueWithoutNotification(data);
+    await vi.advanceTimersByTimeAsync(800);
+    expect((await reader.read()).value).toEqual({ type: "packet", data });
+    await transport.disconnect();
+    expect(vi.getTimerCount()).toBe(0);
+    reader.releaseLock();
+  } finally {
+    ble.cleanup();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  }
 });

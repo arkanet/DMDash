@@ -133,7 +133,13 @@ function stopConnectionTasks(id: ConnectionId) {
 type RecordBle = (event: BleEvent) => void;
 const bleWindows = new Map<
   ConnectionId,
-  { until: number; readyAt: number; timer: ReturnType<typeof setTimeout>; record?: RecordBle }
+  {
+    until: number;
+    readyAt: number;
+    timer: ReturnType<typeof setTimeout>;
+    record?: RecordBle;
+    attempts?: number;
+  }
 >();
 const opening = new Map<ConnectionId, AbortController>();
 
@@ -182,6 +188,7 @@ async function openBluetooth(
   initial: BluetoothDevice | undefined,
   deviceId: string | undefined,
   refresh: boolean,
+  pollOnly: boolean,
 ) {
   cancelOpen(id);
   const controller = new AbortController();
@@ -220,7 +227,7 @@ async function openBluetooth(
     }
     signal.throwIfAborted();
     if (!device) throw Error("Bluetooth device not available. Re-select the device.");
-    const transport = await TransportWebBluetooth.createFromDevice(device, signal);
+    const transport = await TransportWebBluetooth.createFromDevice(device, signal, pollOnly);
     signal.throwIfAborted();
     return { device, transport };
   };
@@ -1045,10 +1052,13 @@ export function useConnections() {
               throw Error("Select the same Bluetooth device.");
           }
           if (userDisconnects.has(id)) return false;
-          const record = bleWindows.get(id)?.record;
-          record?.("open");
+          const recovery = bleWindows.get(id);
+          const record = recovery?.record;
+          if (recovery && record) recovery.attempts = (recovery.attempts ?? 0) + 1;
+          const fallback = !!record && !opts?.reselected && (recovery?.attempts ?? 0) > 1;
+          record?.(fallback ? "open-polling" : "open");
           const refresh = (stale || !!record) && !prompt && !opts?.reselected;
-          const opened = await openBluetooth(id, cached, conn.deviceId, refresh);
+          const opened = await openBluetooth(id, cached, conn.deviceId, refresh, fallback);
           if (!opened || userDisconnects.has(id)) return false;
           record?.("gatt-ready");
           const { device: bleDevice, transport } = opened;

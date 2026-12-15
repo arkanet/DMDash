@@ -7,6 +7,8 @@ import {
   Preset,
   historyKey,
   observeRadio,
+  verifyLateRestore,
+  expectedTx,
   cancel,
   scan,
   pending,
@@ -440,4 +442,65 @@ it("halts before another preset if the temporary TX flag changes", async () => {
   expect(useScan.getState().error).toContain("Radio / preset");
   expect(writes.map((l) => l.modemPreset)).toEqual([Preset.SHORT_FAST, Preset.LONG_FAST]);
   expect(useScan.getState().latest?.stopped).toBe(true);
+});
+
+it.each(["once", "always", "other field", "original off"])(
+  "verifies the TX state after a restore (%s)",
+  async (mode) => {
+    Object.assign(d.config.lora!, {
+      modemPreset: Preset.MEDIUM_FAST,
+      channelNum: 1,
+      txEnabled: mode !== "original off",
+    });
+    const job = scan(d, [Preset.SHORT_FAST], 10);
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(expectedTx(d)).toBe(mode !== "original off");
+    const failTx = async () => {
+      const fresh = link();
+      if (mode === "always" && writes.length === 2)
+        vi.spyOn(fresh, "commitEditSettings").mockImplementationOnce(failTx);
+      d = {
+        ...d,
+        connection: fresh,
+        config: {
+          ...d.config,
+          lora: { ...writes.at(-1)!, txEnabled: false, hopLimit: mode === "other field" ? 2 : 4 },
+        },
+      };
+      return 1;
+    };
+    vi.spyOn(d.connection!, "commitEditSettings").mockImplementationOnce(failTx);
+    await vi.advanceTimersByTimeAsync(20000);
+    await job;
+    const retry = mode === "once" || mode === "always";
+    const failed = mode === "always" || mode === "other field";
+    expect(writes).toHaveLength(retry ? 3 : 2);
+    expect(writes.slice(1).every((w) => w.txEnabled === (mode !== "original off"))).toBe(true);
+    expect(pending(42)).toBe(failed);
+    expect(useScan.getState().latest?.restore).toMatchObject({
+      expectedTx: mode !== "original off",
+      observedTx: mode === "once",
+      verified: !failed,
+      retried: retry,
+    });
+    expect(!!useScan.getState().restored).toBe(!failed);
+  },
+);
+
+it("accepts a delayed final reboot without rewriting TX or losing a mismatching backup", async () => {
+  const home = d.config.lora!;
+  const job = scan(d, [Preset.SHORT_FAST], 10);
+  await vi.advanceTimersByTimeAsync(2000);
+  reconnect = false;
+  await vi.advanceTimersByTimeAsync(73000);
+  await job;
+  expect(pending(42)).toBe(true);
+  d = { ...d, connection: link(), config: { ...d.config, lora: { ...home, txEnabled: false } } };
+  await verifyLateRestore(d);
+  expect(pending(42)).toBe(true);
+  d = { ...d, connection: link(), config: { ...d.config, lora: home } };
+  await verifyLateRestore(d);
+  expect(pending(42)).toBe(false);
+  expect(writes).toHaveLength(2);
+  expect(useScan.getState().restored?.txEnabled).toBe(true);
 });

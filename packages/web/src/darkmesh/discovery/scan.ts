@@ -23,6 +23,7 @@ export const options = [
 // Include only timings and fixed event codes, never BLE identifiers or payloads.
 export type BleEvent =
   | "open"
+  | "open-polling"
   | "gatt-ready"
   | "out-of-range"
   | "open-timeout"
@@ -45,6 +46,7 @@ export type Session = {
   results: Result[];
   stopped: boolean;
   bluetooth?: BleTrace[];
+  restore?: { expectedTx: boolean; observedTx?: boolean; verified: boolean; retried: boolean };
 };
 function trace(session: Session, phase: BleTrace["phase"], preset: string) {
   const started = Date.now();
@@ -64,6 +66,7 @@ type State = {
   step?: string;
   waiting?: { id: number; self: number };
   stopping?: boolean;
+  retryTx?: boolean;
   restored?: Home & { self: number; manual: boolean };
 };
 export const useScan = store<State>(() => ({ phase: "idle", label: "", left: 0, error: "" }));
@@ -185,7 +188,9 @@ async function tune(session: Session, id: number, goal: Home) {
     throw Error("LoRa / CH0");
   const value = settings(before.lora, goal);
   const restored = useScan.getState().phase === "restore";
-  if (matches(before.lora, goal) && (!restored || equals(schema, before.lora, value))) return;
+  if (matches(before.lora, goal) && (!restored || equals(schema, before.lora, value))) {
+    return;
+  }
   unverified.add(before.link);
 
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -222,8 +227,7 @@ async function tune(session: Session, id: number, goal: Home) {
       if (failure) throw failure;
       const after = current(self, id);
       if (after && after.link !== before.link && ready(after.device)) {
-        if (!matches(after.lora, goal) || (restored && !equals(schema, after.lora, value)))
-          throw Error("LoRa readback");
+        if (!restored && !matches(after.lora, goal)) throw Error("LoRa readback");
         return;
       }
       publish({ left: Math.max(0, Math.ceil((deadline - Date.now()) / 1000)) });
@@ -284,6 +288,145 @@ function readBackup(lora: LoRa, self: number) {
     if (!matches(config, saved)) throw Error("Backup");
   }
   return { original: { modemPreset, channelNum, region, txEnabled, snapshot }, plan: saved.plan };
+}
+
+// Confirm a BLE restore with an independent, local-only LoRa request. A cached
+// config, another node's reply or an ACK alone cannot verify the transmitter.
+const checkedLinks = new WeakSet<Link>();
+async function confirmLocalLoRa(self: number, id: number, link: Link) {
+  checkedLinks.add(link);
+  await sleep(1500);
+  if (current(self, id)?.link !== link || snapshots.get(link)?.self !== self)
+    throw Error("Radio disconnected");
+  const payload = toBinary(
+    Protobuf.Admin.AdminMessageSchema,
+    create(Protobuf.Admin.AdminMessageSchema, {
+      payloadVariant: {
+        case: "getConfigRequest",
+        value: Protobuf.Admin.AdminMessage_ConfigType.LORA_CONFIG,
+      },
+    }),
+  );
+  const port = Protobuf.Portnums.PortNum.ADMIN_APP;
+  const replies = new Map<number, LoRa>();
+  const off = link.events.onMeshPacket.subscribe((packet) => {
+    const data = packet.payloadVariant;
+    if (
+      packet.from !== self ||
+      packet.to !== self ||
+      data.case !== "decoded" ||
+      data.value.portnum !== port
+    )
+      return;
+    try {
+      const response = fromBinary(
+        Protobuf.Admin.AdminMessageSchema,
+        data.value.payload,
+      ).payloadVariant;
+      if (response.case === "getConfigResponse" && response.value.payloadVariant.case === "lora")
+        replies.set(data.value.requestId, response.value.payloadVariant.value);
+    } catch {
+      /* Wait for the requested LoRa response. */
+    }
+  });
+  try {
+    let requestId: number | undefined;
+    let failed = false;
+    void link.sendPacket(payload, port, "self", undefined, false, true).then(
+      (id) => {
+        requestId = id;
+      },
+      () => {
+        failed = true;
+      },
+    );
+    const until = Date.now() + 8000;
+    while (!failed && Date.now() < until) {
+      await sleep(100);
+      const radio = current(self, id);
+      if (radio?.link !== link || !ready(radio.device)) throw Error("Radio disconnected");
+      const reply = requestId === undefined ? undefined : replies.get(requestId);
+      if (reply && equals(schema, reply, radio.lora)) return reply;
+    }
+    throw Error("LoRa verification timeout");
+  } finally {
+    off();
+  }
+}
+
+async function restoreHome(session: Session, id: number, home: Home) {
+  session.restore = { expectedTx: home.txEnabled, verified: false, retried: false };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await tune(session, id, home);
+    const radio = current(session.self, id);
+    if (!radio || !ready(radio.device)) throw Error("Radio disconnected");
+    session.restore.observedTx = undefined;
+    const observed = handlers.has(radio.link)
+      ? await confirmLocalLoRa(session.self, id, radio.link)
+      : radio.lora;
+    const value = settings(radio.lora, home);
+    session.restore.observedTx = observed.txEnabled;
+    if (matches(observed, home) && equals(schema, observed, value)) {
+      session.restore.verified = true;
+      return;
+    }
+    // Only the original TX ON bit may be missing, and only on this radio.
+    if (
+      !home.snapshot ||
+      !home.txEnabled ||
+      observed.txEnabled ||
+      !equals(schema, observed, { ...value, txEnabled: false }) ||
+      !equals(schema, value, settings(observed, readBackup(observed, session.self).original))
+    )
+      throw Error("LoRa readback");
+    if (attempt) throw Error("LoRa readback: TX OFF");
+    session.restore.retried = true;
+    publish({ retryTx: true });
+  }
+}
+
+// A late reboot may complete after the BLE deadline. Confirm it from a new
+// handshake without sending a second write. Never consume a resumable plan.
+export async function verifyLateRestore(device: Device) {
+  const self = device.myNodeNum,
+    lora = device.config.lora;
+  if (!self || !lora || !pending(self) || !ready(device) || useScan.getState().phase !== "idle")
+    return;
+  try {
+    const { original, plan } = readBackup(lora, self);
+    if (
+      plan ||
+      !original.snapshot ||
+      !matches(lora, original) ||
+      !equals(schema, lora, settings(lora, original))
+    )
+      return;
+    const link = device.connection;
+    if (!link || checkedLinks.has(link) || device.connectionId == null) return;
+    if (handlers.has(link)) {
+      const backup = localStorage.getItem(key(self));
+      const observed = await confirmLocalLoRa(self, device.connectionId, link);
+      if (
+        !equals(schema, lora, observed) ||
+        useScan.getState().phase !== "idle" ||
+        backup !== localStorage.getItem(key(self))
+      )
+        return;
+    }
+    localStorage.removeItem(key(self));
+    publish({ restored: { self, ...original, manual: false }, error: "" });
+  } catch {
+    // Invalid or unavailable backups still require explicit intervention.
+  }
+}
+
+export function expectedTx(device: Device) {
+  if (!device.myNodeNum || !device.config.lora) return;
+  try {
+    return readBackup(device.config.lora, device.myNodeNum).original.txEnabled;
+  } catch {
+    return;
+  }
 }
 
 function validPlan(targets: number[], seconds: number) {
@@ -366,6 +509,7 @@ export async function scan(
     step: undefined,
     restored: undefined,
     stopping: false,
+    retryTx: false,
   });
   window.addEventListener("beforeunload", protect);
   try {
@@ -522,7 +666,7 @@ export async function scan(
         }
       }
       try {
-        await tune(session, id, home);
+        await restoreHome(session, id, home);
         localStorage.removeItem(key(self));
         publish({ restored: { self, ...home, manual: !!recover } });
       } catch (e) {
@@ -535,6 +679,6 @@ export async function scan(
       if (!saveSession(session)) error += " · History unavailable";
       publish({ latest: session });
     }
-    publish({ phase: "idle", error, live: undefined });
+    publish({ phase: "idle", error, live: undefined, retryTx: false });
   }
 }

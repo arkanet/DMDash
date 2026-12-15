@@ -10,6 +10,7 @@ import { rank, type Result } from "./collect";
 import {
   cancel,
   historyKey,
+  expectedTx,
   matches,
   options,
   pending,
@@ -196,7 +197,7 @@ export function RestoreNotice({ device }: { device: Device }) {
 }
 
 export function ScanProgress() {
-  const { phase, left, label, live, step, waiting, stopping } = useScan();
+  const { phase, left, label, live, step, waiting, stopping, retryTx } = useScan();
   const { i18n } = useTranslation();
   const it = i18n.language.startsWith("it");
   const dialog = useRef<HTMLDialogElement>(null);
@@ -229,6 +230,13 @@ export function ScanProgress() {
               ? "Riconnessione e verifica del preset"
               : "Reconnecting and verifying preset"}
       </p>
+      {retryTx && (
+        <p role="status">
+          {it
+            ? "TX ancora disattivata. Riprovo una volta il ripristino di TX ON."
+            : "TX is still off. Retrying TX ON restoration once."}
+        </p>
+      )}
       {waiting && (
         <>
           <p>
@@ -293,6 +301,7 @@ export default function Discovery() {
     authorize(undefined);
   }, [self, latest]);
   const needsRestore = phase === "idle" && pending(self);
+  const homeTx = needsRestore ? expectedTx(d) : undefined;
   const paused = needsRestore && phase === "idle" ? resumable(d)?.plan : undefined;
   const blocker = scanBlocker(d);
   const available = !blocker;
@@ -341,6 +350,11 @@ export default function Discovery() {
               ? "«Verifica e ripristina» chiude la scansione e recupera le impostazioni LoRa originali."
               : "Check and restore closes the scan and restores the original LoRa settings."}
           </p>
+          {homeTx !== undefined && (
+            <p>
+              {it ? "Configurazione originale" : "Original settings"} · TX {homeTx ? "ON" : "OFF"}
+            </p>
+          )}
           <ResumeScan device={d} />{" "}
           <Button
             disabled={!available || phase !== "idle"}

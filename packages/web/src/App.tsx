@@ -1,4 +1,4 @@
-import { useScan, pending, scan, ready } from "./darkmesh/discovery/scan";
+import { useScan, pending, scan, ready, verifyLateRestore } from "./darkmesh/discovery/scan";
 import { ResumeScan, RestoreNotice, ScanProgress } from "./darkmesh/discovery/Discovery";
 import { DeviceWrapper } from "@app/DeviceWrapper.tsx";
 import { PwaInstallBanner } from "@components/PwaInstallBanner.tsx";
@@ -300,6 +300,9 @@ export function App() {
   const shouldRedirectToConnections = shouldGuardLostConnection && !isHoldingLostConnectionGrace;
   const scanning = useScan((s) => s.phase !== "idle");
   useCommandPaletteShortcut(Boolean(deviceForAppShell) && !scanning);
+  useEffect(() => {
+    if (!scanning && hasUsableDevice && device) void verifyLateRestore(device);
+  }, [scanning, hasUsableDevice, device]);
 
   useEffect(() => {
     if (hasUsableDevice || isPublicStandaloneRoute || isConnectionsRoute) {

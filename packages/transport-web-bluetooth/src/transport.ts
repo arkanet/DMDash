@@ -42,7 +42,8 @@ export class TransportWebBluetooth implements Types.Transport {
 
   private toRadioCharacteristic: BluetoothRemoteGATTCharacteristic;
   private fromRadioCharacteristic: BluetoothRemoteGATTCharacteristic;
-  private fromNumCharacteristic: BluetoothRemoteGATTCharacteristic;
+  private fromNumCharacteristic?: BluetoothRemoteGATTCharacteristic;
+  private pollTimer?: ReturnType<typeof setInterval>;
   private logRadioCharacteristic?: BluetoothRemoteGATTCharacteristic;
   private gattServer: BluetoothRemoteGATTServer;
 
@@ -105,8 +106,9 @@ export class TransportWebBluetooth implements Types.Transport {
   public static async createFromDevice(
     device: BluetoothDevice,
     signal?: AbortSignal,
+    pollOnly = false,
   ): Promise<TransportWebBluetooth> {
-    return await TransportWebBluetooth.prepareConnection(device, signal);
+    return await TransportWebBluetooth.prepareConnection(device, signal, pollOnly);
   }
 
   /**
@@ -118,6 +120,7 @@ export class TransportWebBluetooth implements Types.Transport {
   public static async prepareConnection(
     device: BluetoothDevice,
     signal?: AbortSignal,
+    pollOnly = false,
   ): Promise<TransportWebBluetooth> {
     signal?.throwIfAborted();
     const gattServer = await device.gatt?.connect();
@@ -140,12 +143,16 @@ export class TransportWebBluetooth implements Types.Transport {
       TransportWebBluetooth.FromRadioUuid,
     );
     signal?.throwIfAborted();
-    const fromNumCharacteristic = await service.getCharacteristic(
-      TransportWebBluetooth.FromNumUuid,
-    );
+    const fromNumCharacteristic = pollOnly
+      ? undefined
+      : await service.getCharacteristic(TransportWebBluetooth.FromNumUuid);
 
     signal?.throwIfAborted();
-    if (!toRadioCharacteristic || !fromRadioCharacteristic || !fromNumCharacteristic) {
+    if (
+      !toRadioCharacteristic ||
+      !fromRadioCharacteristic ||
+      (!pollOnly && !fromNumCharacteristic)
+    ) {
       throw new Error("Failed to find required characteristics");
     }
 
@@ -176,7 +183,7 @@ export class TransportWebBluetooth implements Types.Transport {
   constructor(
     toRadioCharacteristic: BluetoothRemoteGATTCharacteristic,
     fromRadioCharacteristic: BluetoothRemoteGATTCharacteristic,
-    fromNumCharacteristic: BluetoothRemoteGATTCharacteristic,
+    fromNumCharacteristic: BluetoothRemoteGATTCharacteristic | undefined,
     private meshtasticService: BluetoothRemoteGATTService,
     gattServer: BluetoothRemoteGATTServer,
   ) {
@@ -192,12 +199,23 @@ export class TransportWebBluetooth implements Types.Transport {
 
         this.gattServer.device.addEventListener("gattserverdisconnected", this.onGattDisconnected);
 
+        // A reboot may leave the notification descriptor inaccessible even
+        // though the two data characteristics are usable. The fallback link
+        // needs no subscriptions, including optional debug log notifications.
+        if (!fromNumCharacteristic) {
+          this.emitStatus(Types.DeviceStatusEnum.DeviceConnected);
+          this.pollTimer = setInterval(() => {
+            if (!this.retired && this.gattServer.connected && !this.reading && !this.readRetryTimer)
+              this.readFromRadio();
+          }, 750);
+          return;
+        }
         try {
-          this.fromNumCharacteristic.addEventListener(
+          fromNumCharacteristic.addEventListener(
             "characteristicvaluechanged",
             this.onFromNumChanged,
           );
-          await this.runGattOperation(() => this.fromNumCharacteristic.startNotifications());
+          await this.runGattOperation(() => fromNumCharacteristic.startNotifications());
           if (!isAndroidBluetoothHost()) {
             await this.startLogNotifications();
           }
@@ -214,7 +232,7 @@ export class TransportWebBluetooth implements Types.Transport {
             "gattserverdisconnected",
             this.onGattDisconnected,
           );
-          this.fromNumCharacteristic.removeEventListener(
+          this.fromNumCharacteristic?.removeEventListener(
             "characteristicvaluechanged",
             this.onFromNumChanged,
           );
@@ -259,10 +277,11 @@ export class TransportWebBluetooth implements Types.Transport {
 
   private retire(reason: string) {
     this.retired = true;
+    clearInterval(this.pollTimer);
     this.clearReadRetry();
     this.clearLogNotificationTimer();
     this.gattServer.device.removeEventListener("gattserverdisconnected", this.onGattDisconnected);
-    this.fromNumCharacteristic.removeEventListener(
+    this.fromNumCharacteristic?.removeEventListener(
       "characteristicvaluechanged",
       this.onFromNumChanged,
     );
