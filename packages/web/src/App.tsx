@@ -1,5 +1,5 @@
 import { useScan, pending, scan, ready } from "./darkmesh/discovery/scan";
-import { RestoreNotice, ScanProgress } from "./darkmesh/discovery/Discovery";
+import { ResumeScan, RestoreNotice, ScanProgress } from "./darkmesh/discovery/Discovery";
 import { DeviceWrapper } from "@app/DeviceWrapper.tsx";
 import { PwaInstallBanner } from "@components/PwaInstallBanner.tsx";
 import { ThemeDocumentController } from "@components/ThemeDocumentController.tsx";
@@ -160,6 +160,7 @@ function isUsableDevice(device: Device | undefined): device is Device {
 type LostConnectionNotice = {
   severity: "warning" | "critical";
   reason: string;
+  discovery?: boolean;
   connectionName?: string;
   connectionType?: Connection["type"];
 };
@@ -228,10 +229,17 @@ function LostConnectionDialog({
               </span>
             ) : null}
             <span className="block">Motivo: {notice?.reason}</span>
-            <span className="block">
-              Gravita: {isCritical ? "critical" : "warning"}. Riconnetti il device dalla pagina
-              Connections.
-            </span>
+            {notice?.discovery ? (
+              <span className="block">
+                Local Mesh Discovery in pausa. Ricollega la stessa radio. Puoi riprendere dal primo
+                preset incompleto se disponibile, oppure ripristinare le impostazioni originali.
+              </span>
+            ) : (
+              <span className="block">
+                Gravita: {isCritical ? "critical" : "warning"}. Riconnetti il device dalla pagina
+                Connections.
+              </span>
+            )}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
@@ -311,6 +319,7 @@ export function App() {
         ? state.getDevice(currentConnection.meshDeviceId)
         : state.getDevice(selectedDeviceId);
 
+      const discovery = !!currentDevice?.myNodeNum && pending(currentDevice.myNodeNum);
       if (isUsableDevice(currentDevice)) {
         return;
       }
@@ -319,9 +328,14 @@ export function App() {
         expectedReconnectUntil: undefined,
         expectedReconnectReason: undefined,
       });
-      setLostConnectionNotice(
-        createLostConnectionNotice(currentConnection, "critical", "Automatic reconnect timed out."),
-      );
+      setLostConnectionNotice({
+        ...createLostConnectionNotice(
+          currentConnection,
+          "critical",
+          "Automatic reconnect timed out.",
+        ),
+        discovery,
+      });
       void navigate({ to: "/connections", replace: true });
     };
 
@@ -417,6 +431,7 @@ export function App() {
               className="flex flex-wrap items-center justify-center gap-3 bg-amber-100 px-4 py-2 text-sm text-black"
             >
               Local Mesh Discovery · !{device.myNodeNum.toString(16)} · LoRa
+              <ResumeScan device={device} />
               <button
                 type="button"
                 className="underline disabled:opacity-60"

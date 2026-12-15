@@ -10,6 +10,7 @@ import {
   cancel,
   scan,
   pending,
+  resumable,
   ready,
   scanBlocker,
   useScan,
@@ -309,3 +310,101 @@ it.each([true, false])(
     }
   },
 );
+
+it("resumes 2/4 after timeout and reload, preserves LONG_FAST and restores the original profile", async () => {
+  const targets = [Preset.LONG_FAST, Preset.MEDIUM_FAST, Preset.MEDIUM_SLOW, Preset.SHORT_SLOW];
+  Object.assign(d.config.lora!, { modemPreset: Preset.MEDIUM_FAST, channelNum: 1 });
+  const first = scan(d, targets, 300);
+  await vi.advanceTimersByTimeAsync(1000);
+  reconnect = false;
+  await vi.advanceTimersByTimeAsync(480000);
+  await first;
+  expect(writes).toHaveLength(2);
+  expect(pending(42)).toBe(true);
+  expect(resumable(d)).toBeUndefined();
+  const start = useScan.getState().latest!.start;
+  useScan.setState({ latest: undefined, error: "" });
+  reconnect = true;
+  d = { ...d, connectionId: 8, connection: link(), config: { ...d.config, lora: writes[1] } };
+  const { plan } = resumable(d)!;
+  expect(plan).toMatchObject({ next: 1, targets, seconds: 300, start });
+  const resumed = scan(d, [], 0, { resume: plan });
+  await vi.advanceTimersByTimeAsync(500);
+  expect(useScan.getState()).toMatchObject({ phase: "listen", step: "2/4", label: "MEDIUM_FAST" });
+  expect(writes).toHaveLength(2);
+  await vi.advanceTimersByTimeAsync(902000);
+  await resumed;
+  expect(writes.map((r) => r.modemPreset)).toEqual([...targets, Preset.MEDIUM_FAST]);
+  expect(writes.at(-1)).toMatchObject({ channelNum: 1, txEnabled: true });
+  expect(useScan.getState().restored).toMatchObject({
+    self: 42,
+    channelNum: 1,
+    txEnabled: true,
+    manual: false,
+  });
+  expect(pending(42)).toBe(false);
+  const history = JSON.parse(localStorage.getItem(historyKey(42))!);
+  expect(history).toHaveLength(1);
+  expect(history[0]).toMatchObject({
+    start,
+    stopped: false,
+    results: targets.map((t) => ({ label: Preset[t], seconds: 300 })),
+  });
+});
+
+it("repeats only the incomplete listen window after a disconnect during reception", async () => {
+  const first = scan(d, [Preset.LONG_FAST, Preset.SHORT_SLOW], 30);
+  await vi.advanceTimersByTimeAsync(35000);
+  d = { ...d, connectionPhase: "disconnected" };
+  await vi.advanceTimersByTimeAsync(1000);
+  await first;
+  d = { ...d, connectionPhase: "configured", connection: link() };
+  const saved = resumable(d)!;
+  expect(saved.plan.next).toBe(1);
+  expect(saved.results).toHaveLength(1);
+  const next = scan(d, [], 0, { resume: saved.plan });
+  await vi.advanceTimersByTimeAsync(31000);
+  await next;
+  expect(useScan.getState().latest?.results.map((r) => r.seconds)).toEqual([30, 30]);
+  expect(pending(42)).toBe(false);
+});
+
+it("refuses stale, malformed, missing or different-radio plans and permits explicit restore", async () => {
+  const key = "darkmesh.discovery.restore.42";
+  const home = { channelNum: 1, modemPreset: Preset.MEDIUM_FAST, region: 3, txEnabled: true };
+  const plan = {
+    self: 42,
+    start: Date.now(),
+    next: 0,
+    targets: [Preset.LONG_FAST, Preset.MEDIUM_FAST],
+    seconds: 300,
+  };
+  Object.assign(d.config.lora!, { channelNum: 0, txEnabled: false });
+  for (const record of [
+    undefined,
+    { ...plan, targets: [99] },
+    { ...plan, seconds: 0 },
+    { ...plan, self: 43 },
+    { ...plan, next: 1 },
+    { ...plan, next: -1 },
+  ]) {
+    localStorage.setItem(key, JSON.stringify({ ...home, plan: record }));
+    expect(resumable(d)).toBeUndefined();
+    await scan(d, [], 0, { resume: plan });
+    expect(writes).toHaveLength(0);
+    expect(pending(42)).toBe(true);
+  }
+  localStorage.setItem(key, JSON.stringify({ ...home, plan }));
+  expect(resumable(d)).toBeDefined();
+  d.config.lora!.txEnabled = true;
+  expect(resumable(d)).toBeUndefined();
+  d.config.lora!.txEnabled = false;
+  d.channels.get(0)!.settings!.name = "private";
+  await scan(d, [], 0, { resume: plan });
+  expect(writes).toHaveLength(0);
+  const restore = scan(d, [], 0, { recover: true });
+  await vi.advanceTimersByTimeAsync(1000);
+  await restore;
+  expect(writes).toMatchObject([home]);
+  expect(pending(42)).toBe(false);
+});

@@ -41,6 +41,33 @@ const bluetoothDisconnectListeners = new Map<
 const userDisconnects = new Set<ConnectionId>();
 const backgroundReconnects = new Set<ConnectionId>();
 
+const staleBluetooth = new Set<ConnectionId>();
+const bluetoothPickers = new Set<ConnectionId>();
+
+// Chromium can lose sight of a paired peripheral across a firmware restart.
+// On browsers with advertisement support, give it a chance to rediscover the
+// same peripheral before retrying GATT. Never wait indefinitely for a beacon.
+async function waitForAdvertisement(device: BluetoothDevice) {
+  if (!device.watchAdvertisements || device.watchingAdvertisements) return;
+  const controller = new AbortController();
+  try {
+    await new Promise<void>((resolve) => {
+      const finish = () => resolve();
+      const timer = setTimeout(finish, 4000);
+      device.addEventListener("advertisementreceived", finish, { once: true });
+      controller.signal.addEventListener("abort", () => {
+        clearTimeout(timer);
+        device.removeEventListener("advertisementreceived", finish);
+      });
+      device.watchAdvertisements({ signal: controller.signal }).catch(finish);
+    });
+  } catch {
+    // Optional on Web Bluetooth implementations.
+  } finally {
+    controller.abort();
+  }
+}
+
 const HEARTBEAT_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
 const CONFIG_HEARTBEAT_INTERVAL_MS = 5000; // 5s during configuration
 const CONNECTION_RECONNECT_INITIAL_DELAY_MS = 2500;
@@ -280,6 +307,7 @@ export function useConnections() {
         } catch {}
       }
 
+      staleBluetooth.delete(id);
       removeSavedConnectionFromStore(id);
       userDisconnects.delete(id);
     },
@@ -374,7 +402,7 @@ export function useConnections() {
             return;
           }
 
-          if (backgroundReconnects.has(id)) {
+          if (backgroundReconnects.has(id) || bluetoothPickers.has(id)) {
             queueReconnect();
             return;
           }
@@ -847,35 +875,34 @@ export function useConnections() {
           if (!("bluetooth" in navigator)) {
             throw new Error("Web Bluetooth not supported");
           }
-          let bleDevice = transports.get(id) as BluetoothDevice | undefined;
-          if (!bleDevice) {
-            // Try to recover permitted devices
-            const getDevices = (
-              navigator.bluetooth as Navigator["bluetooth"] & {
-                getDevices?: () => Promise<BluetoothDevice[]>;
-              }
-            ).getDevices;
-
-            if (getDevices) {
-              const known = await getDevices.call(navigator.bluetooth);
-              if (known && known.length > 0 && conn.deviceId) {
-                bleDevice = known.find((d: BluetoothDevice) => d.id === conn.deviceId);
-              }
-            }
+          const cached = transports.get(id) as BluetoothDevice | undefined;
+          const stale = staleBluetooth.has(id);
+          let bleDevice = cached;
+          // A manual retry must not return the same failed handle forever.
+          const forcePicker = opts?.allowPrompt && (stale || conn.status === "error");
+          if (!forcePicker && (!cached || stale)) {
+            const api = navigator.bluetooth as Navigator["bluetooth"] & {
+              getDevices?: () => Promise<BluetoothDevice[]>;
+            };
+            const known = await api.getDevices?.().catch(() => undefined);
+            bleDevice = known?.find((device) => device.id === conn.deviceId) ?? cached;
+            if (bleDevice && stale) await waitForAdvertisement(bleDevice);
           }
-          if (!bleDevice && opts?.allowPrompt) {
-            // Prompt user to reselect (filter by optional service if provided)
+          if (forcePicker || (!bleDevice && opts?.allowPrompt)) {
             bleDevice = await navigator.bluetooth.requestDevice({
-              acceptAllDevices: !conn.gattServiceUUID,
-              optionalServices: conn.gattServiceUUID ? [conn.gattServiceUUID] : undefined,
-              filters: conn.gattServiceUUID ? [{ services: [conn.gattServiceUUID] }] : undefined,
+              filters: [{ services: [conn.gattServiceUUID || TransportWebBluetooth.ServiceUuid] }],
             });
+            if (conn.deviceId && bleDevice.id !== conn.deviceId)
+              throw Error("Select the same Bluetooth device.");
           }
-          if (!bleDevice) {
-            throw new Error("Bluetooth device not available. Re-select the device.");
-          }
-
+          if (!bleDevice) throw new Error("Bluetooth device not available. Re-select the device.");
+          if (userDisconnects.has(id)) return false;
           const transport = await TransportWebBluetooth.createFromDevice(bleDevice);
+          if (userDisconnects.has(id)) {
+            await transport.disconnect();
+            return false;
+          }
+          staleBluetooth.delete(id);
           setupMeshDevice(id, transport, bleDevice, undefined, opts?.background);
           setBluetoothDisconnectListener(id, bleDevice, () => handleBluetoothGattDisconnect(id));
           clearConnectionReconnect(id);
@@ -948,6 +975,12 @@ export function useConnections() {
           return true;
         }
       } catch (err: unknown) {
+        if (userDisconnects.has(id)) return false;
+        const outOfRange =
+          conn.type === "bluetooth" &&
+          conn.transport !== "native" &&
+          /no longer in range|out of range/i.test(String(err));
+        if (outOfRange) staleBluetooth.add(id);
         const isExpectedReconnect = isExpectedReconnectActive(conn);
         const message =
           opts?.background && isExpectedReconnect
@@ -963,7 +996,7 @@ export function useConnections() {
             .getSavedConnections()
             .find((connection) => connection.id === id) ?? conn;
         const reconnectTimedOut = hasConnectionReconnectTimedOut(id, currentConnection);
-        const needsPrompt = isPromptRequiredReconnectError(err);
+        const needsPrompt = !outOfRange && isPromptRequiredReconnectError(err);
         const canContinueAutomaticReconnect =
           Boolean(opts?.background) || isExpectedReconnectActive(currentConnection);
         const shouldReconnect =
@@ -1007,9 +1040,16 @@ export function useConnections() {
     const before = current();
     if (before?.type !== "bluetooth" || !before.deviceId || before.transport === "native")
       return false;
-    const selected = await navigator.bluetooth.requestDevice({
-      filters: [{ services: [TransportWebBluetooth.ServiceUuid] }],
-    });
+    if (bluetoothPickers.has(id)) return false;
+    bluetoothPickers.add(id);
+    let selected: BluetoothDevice;
+    try {
+      selected = await navigator.bluetooth.requestDevice({
+        filters: [{ services: [TransportWebBluetooth.ServiceUuid] }],
+      });
+    } finally {
+      bluetoothPickers.delete(id);
+    }
     if (selected.id !== before.deviceId) return false;
     const conn = current();
     if (
@@ -1020,14 +1060,17 @@ export function useConnections() {
     )
       return false;
     if (
-      backgroundReconnects.has(id) ||
       conn.status === "configured" ||
       (conn.meshDeviceId &&
         useDeviceStore.getState().getDevice(conn.meshDeviceId)?.connectionPhase === "configuring")
     )
       return false;
-    clearConnectionReconnect(id);
     transports.set(id, selected);
+    staleBluetooth.delete(id);
+    // An in-flight attempt owns GATT. Keep the newly selected device for
+    // the next retry rather than opening a second connection in parallel.
+    if (backgroundReconnects.has(id)) return true;
+    clearConnectionReconnect(id);
     backgroundReconnects.add(id);
     try {
       return await connect(id, { background: true, reconnect: true });

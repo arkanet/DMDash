@@ -14,6 +14,7 @@ import {
   options,
   pending,
   Preset,
+  resumable,
   scanBlocker,
   scan,
   useScan,
@@ -86,6 +87,11 @@ function BluetoothRetry({ id, it }: { id: number; it: boolean }) {
     return null;
   return (
     <div className="space-y-2">
+      <p className="text-sm">
+        {it
+          ? "Se il riaggancio si blocca, riseleziona la stessa radio senza ricaricare la pagina."
+          : "If reconnection stalls, reselect the same radio without reloading the page."}
+      </p>
       <Button
         disabled={busy}
         onClick={async () => {
@@ -109,6 +115,43 @@ function BluetoothRetry({ id, it }: { id: number; it: boolean }) {
         </p>
       )}
     </div>
+  );
+}
+
+export function ResumeScan({ device }: { device: Device }) {
+  const { i18n } = useTranslation();
+  const it = i18n.language.startsWith("it");
+  const idle = useScan((s) => s.phase === "idle");
+  const saved = idle && resumable(device);
+  if (!saved) return null;
+  const { plan } = saved;
+  const remaining = plan.targets
+    .slice(plan.next)
+    .map((t) => Preset[t])
+    .join(" → ");
+  const custom = usesCustomPrimary(device);
+  return (
+    <button
+      type="button"
+      className="rounded-lg bg-teal-700 px-3 py-2 font-semibold text-white hover:bg-teal-800"
+      onClick={() => {
+        const prompt = it
+          ? "Riprendere la scansione con scritture temporanee, slot automatico e TX disattivata? La radio può riavviarsi."
+          : "Resume with temporary writes, automatic slot and TX disabled? The radio may reboot.";
+        const channel = custom
+          ? it
+            ? " CH0 personalizzato, nome e chiave invariati."
+            : " Custom CH0, name and key preserved."
+          : "";
+        if (
+          window.confirm(prompt + channel + "\n" + remaining + " · " + plan.seconds + " s / preset")
+        )
+          void scan(device, [], 0, { resume: plan, allowCustomPrimary: custom });
+      }}
+    >
+      {it ? "Riprendi da" : "Resume from"} {plan.next + 1}/{plan.targets.length} ·{" "}
+      {Preset[plan.targets[plan.next]!]} · {plan.seconds} s
+    </button>
   );
 }
 
@@ -252,6 +295,7 @@ export default function Discovery() {
     authorize(undefined);
   }, [self, latest]);
   const needsRestore = pending(self);
+  const paused = needsRestore && phase === "idle" ? resumable(d)?.plan : undefined;
   const blocker = scanBlocker(d);
   const available = !blocker;
   const primary = d.channels.get(0);
@@ -296,9 +340,10 @@ export default function Discovery() {
           </p>
           <p>
             {it
-              ? "Il ripristino recupera le impostazioni LoRa. Per ripetere il test avvia una nuova scansione."
-              : "This restores LoRa settings only. Start a new scan to repeat the test."}
+              ? "«Verifica e ripristina» chiude la scansione e recupera le impostazioni LoRa originali."
+              : "Check and restore closes the scan and restores the original LoRa settings."}
           </p>
+          <ResumeScan device={d} />{" "}
           <Button
             disabled={!available || phase !== "idle"}
             onClick={() => void scan(d, [], 0, { recover: true })}
@@ -409,8 +454,16 @@ export default function Discovery() {
           className="rounded-xl border border-zinc-500/50 p-3"
         >
           <summary className="cursor-pointer">
-            {new Date(s.start).toLocaleString()} · {s.results.length} preset{" "}
-            {s.stopped ? " · STOP" : ""}
+            {new Date(s.start).toLocaleString()} ·{" "}
+            {paused && paused.start === s.start ? (
+              <>
+                {paused.next}/{paused.targets.length} preset · {it ? "IN PAUSA" : "PAUSED"}
+              </>
+            ) : (
+              <>
+                {s.results.length} preset{s.stopped ? " · STOP" : ""}
+              </>
+            )}
           </summary>
           {s.results.toSorted(rank).map((r) => (
             <div key={r.label} className="mt-3 space-y-2 border-t border-zinc-500/40 pt-3">
@@ -460,6 +513,7 @@ export default function Discovery() {
       {sessions.length > 0 && (
         <Button
           variant="outline"
+          disabled={phase !== "idle" || needsRestore}
           onClick={() => {
             localStorage.removeItem(historyKey(self));
             setSaved([]);

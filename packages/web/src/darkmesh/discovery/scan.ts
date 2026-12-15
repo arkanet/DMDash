@@ -185,11 +185,85 @@ function saveSession(session: Session) {
   }
 }
 
+type Plan = { self: number; start: number; targets: number[]; seconds: number; next: number };
+type Backup = Home & { plan?: Plan };
+
+function readBackup(lora: LoRa, self: number) {
+  const saved: Backup = JSON.parse(localStorage.getItem(key(self)) ?? "null");
+  if (
+    !saved ||
+    !Number.isInteger(saved.modemPreset) ||
+    !Preset[saved.modemPreset] ||
+    typeof saved.txEnabled !== "boolean" ||
+    !Number.isInteger(saved.channelNum) ||
+    saved.channelNum < 0 ||
+    saved.channelNum > 255 ||
+    saved.region !== lora.region
+  )
+    throw Error("Backup");
+  return { original: profile({ ...lora, ...saved }), plan: saved.plan };
+}
+
+function validPlan(targets: number[], seconds: number) {
+  return (
+    Number.isInteger(seconds) &&
+    seconds >= 10 &&
+    seconds <= 3600 &&
+    Array.isArray(targets) &&
+    targets.length <= options.length &&
+    new Set(targets).size === targets.length &&
+    targets.every((t) => options.includes(t))
+  );
+}
+
+// Accept only an interrupted temporary profile on the same node. A manual
+// restore, an unrelated LoRa edit or a legacy backup never authorizes a scan.
+export function resumable(d: Device) {
+  const self = d.myNodeNum,
+    lora = d.config.lora;
+  if (!self || !lora || !ready(d) || lora.txEnabled || lora.channelNum !== 0) return;
+  try {
+    const { plan, original } = readBackup(lora, self);
+    if (
+      !plan ||
+      plan.self !== self ||
+      !validPlan(plan.targets, plan.seconds) ||
+      !Number.isSafeInteger(plan.start) ||
+      !Number.isInteger(plan.next) ||
+      plan.next < 0 ||
+      plan.next >= plan.targets.length ||
+      (lora.modemPreset !== plan.targets[plan.next] &&
+        lora.modemPreset !== plan.targets[plan.next - 1])
+    )
+      return;
+    const history: Session[] = JSON.parse(localStorage.getItem(historyKey(self)) ?? "[]");
+    const previous = history.find((s) => s.self === self && s.start === plan.start);
+    const results = previous?.results.slice(0, plan.next) ?? [];
+    if (
+      results.length !== plan.next ||
+      results.some(
+        (r, i) =>
+          r.label !== Preset[plan.targets[i]!] ||
+          !Number.isFinite(r.seconds) ||
+          r.seconds < plan.seconds,
+      )
+    )
+      return;
+    return { plan, original, results };
+  } catch {
+    return;
+  }
+}
+
 export async function scan(
   d: Device,
   targets: number[],
   seconds: number,
-  { recover, allowCustomPrimary }: { recover?: boolean; allowCustomPrimary?: boolean } = {},
+  {
+    recover,
+    allowCustomPrimary,
+    resume,
+  }: { recover?: boolean; allowCustomPrimary?: boolean; resume?: Plan } = {},
 ) {
   if (useScan.getState().phase !== "idle" || !d.myNodeNum || d.connectionId == null) return;
   const self = d.myNodeNum,
@@ -217,38 +291,45 @@ export async function scan(
     if (!start) throw Error("Radio offline");
     if (recover) {
       if (start.link !== d.connection || !ready(start.device)) throw Error("CH0 / LoRa");
-      const saved: Home = JSON.parse(localStorage.getItem(key(self)) ?? "null");
-      if (
-        !saved ||
-        !Number.isInteger(saved.modemPreset) ||
-        !Preset[saved.modemPreset] ||
-        typeof saved.txEnabled !== "boolean" ||
-        !Number.isInteger(saved.channelNum) ||
-        saved.channelNum < 0 ||
-        saved.channelNum > 255 ||
-        saved.region !== start.lora.region
-      )
-        throw Error("Backup");
-      home = profile({ ...start.lora, ...saved });
+      home = readBackup(start.lora, self).original;
       return;
     }
-    if (
-      !Number.isInteger(seconds) ||
-      seconds < 10 ||
-      seconds > 3600 ||
-      targets.some((t) => !options.includes(t)) ||
-      pending(self)
-    )
-      throw Error("Scan settings");
-    if (targets.length) {
-      if (start.link !== d.connection || !ready(start.device)) throw Error("CH0 / LoRa");
+    if (resume) {
+      const saved = resumable(start.device);
+      if (
+        !saved ||
+        start.link !== d.connection ||
+        saved.plan.start !== resume.start ||
+        saved.plan.next !== resume.next ||
+        saved.plan.seconds !== resume.seconds ||
+        saved.plan.targets.join() !== resume.targets.join()
+      )
+        throw Error("Scan changed");
       if (usesCustomPrimary(start.device) && !allowCustomPrimary) throw Error("Confirm CH0");
-      const original = profile(start.lora);
-      localStorage.setItem(key(self), JSON.stringify(original));
-      home = original;
+      session.start = saved.plan.start;
+      session.results = saved.results;
+      targets = saved.plan.targets;
+      seconds = saved.plan.seconds;
+      home = saved.original;
+    } else {
+      if (!validPlan(targets, seconds) || pending(self)) throw Error("Scan settings");
+      if (targets.length) {
+        if (start.link !== d.connection || !ready(start.device)) throw Error("CH0 / LoRa");
+        if (usesCustomPrimary(start.device) && !allowCustomPrimary) throw Error("Confirm CH0");
+        const original = profile(start.lora);
+        localStorage.setItem(
+          key(self),
+          JSON.stringify({
+            ...original,
+            plan: { self, start: session.start, targets, seconds, next: 0 },
+          }),
+        );
+        home = original;
+      }
     }
     const plan = targets.length ? targets : [start.lora.modemPreset];
-    for (const [index, preset] of plan.entries()) {
+    for (let index = session.results.length; index < plan.length; index++) {
+      const preset = plan[index]!;
       if (stop) break;
       const label = !home && !start.lora.usePreset ? "Custom" : (Preset[preset] ?? String(preset));
       publish({
@@ -264,6 +345,7 @@ export async function scan(
       if (!radio) throw Error("Radio offline");
       const data = collector(self, !!home);
       const started = Date.now();
+      let complete = false;
       const unsubscribe = radio.link.events.onMeshPacket.subscribe(data.receive);
       try {
         while (!stop) {
@@ -275,14 +357,27 @@ export async function scan(
           )
             throw Error("Radio / preset");
           const elapsed = Math.floor((Date.now() - started) / 1000);
-          if (elapsed >= seconds) break;
+          if (elapsed >= seconds) {
+            complete = true;
+            break;
+          }
           publish({ phase: "listen", left: seconds - elapsed, live: data.result(label, elapsed) });
           await sleep(500);
         }
       } finally {
         unsubscribe();
         session.results.push(data.result(label, Math.floor((Date.now() - started) / 1000)));
-        if (home) saveSession({ ...session, stopped: true });
+        if (home && complete && saveSession({ ...session, stopped: true })) {
+          const next = index + 1;
+          localStorage.setItem(
+            key(self),
+            JSON.stringify(
+              next === targets.length
+                ? home
+                : { ...home, plan: { self, start: session.start, targets, seconds, next } },
+            ),
+          );
+        }
       }
     }
   } catch (e) {
@@ -295,6 +390,14 @@ export async function scan(
         label: Preset[home.modemPreset] ?? "",
         live: undefined,
       });
+      if (recover || stop) {
+        // An explicit stop or restore retires the plan even if the reboot fails.
+        try {
+          localStorage.setItem(key(self), JSON.stringify(home));
+        } catch {
+          // Keep the existing backup and still attempt to restore the radio.
+        }
+      }
       try {
         await tune(self, id, home);
         localStorage.removeItem(key(self));

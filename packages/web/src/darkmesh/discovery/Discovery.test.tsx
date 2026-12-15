@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { create } from "@bufbuild/protobuf";
 import { Protobuf } from "@meshtastic/core";
@@ -56,16 +56,51 @@ it("lets users choose all seven presets before the radio is ready, and checks co
   fireEvent.click(screen.getByRole("checkbox", { name: "MEDIUM_FAST" }));
   expect(start).toBeDisabled();
   expect(link.setConfig).not.toHaveBeenCalled();
-  useScan.setState({
-    restored: {
-      self: 42,
-      modemPreset: Preset.MEDIUM_FAST,
+  const key = "darkmesh.discovery.restore.42";
+  radio.config.lora!.channelNum = 0;
+  localStorage.setItem(
+    key,
+    JSON.stringify({
       region: 3,
+      modemPreset: Preset.MEDIUM_FAST,
       channelNum: 1,
-      txEnabled: false,
-      manual: true,
-    },
-  });
+      txEnabled: true,
+      plan: {
+        self: 42,
+        start: 1,
+        targets: [Preset.LONG_FAST, Preset.MEDIUM_FAST, Preset.MEDIUM_SLOW, Preset.SHORT_SLOW],
+        next: 1,
+        seconds: 300,
+      },
+    }),
+  );
+  localStorage.setItem(
+    "darkmesh.discovery.history.42",
+    JSON.stringify([{ self: 42, start: 1, results: [{ label: "LONG_FAST", seconds: 300 }] }]),
+  );
+  rerender(<Discovery />);
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+  fireEvent.click(screen.getByRole("button", { name: /Resume from 2\/4.*MEDIUM_FAST.*300 s/ }));
+  expect(confirm).toHaveBeenCalledWith(
+    expect.stringContaining("MEDIUM_FAST → MEDIUM_SLOW → SHORT_SLOW"),
+  );
+  expect(screen.getByRole("button", { name: "Check and restore" })).toBeEnabled();
+  expect(link.setConfig).not.toHaveBeenCalled();
+  confirm.mockRestore();
+  localStorage.clear();
+  radio.config.lora!.channelNum = 1;
+  act(() =>
+    useScan.setState({
+      restored: {
+        self: 42,
+        modemPreset: Preset.MEDIUM_FAST,
+        region: 3,
+        channelNum: 1,
+        txEnabled: false,
+        manual: true,
+      },
+    }),
+  );
   rerender(<RestoreNotice device={radio} />);
   expect(screen.getByRole("status")).toHaveTextContent(
     /LoRa restore verified.*MEDIUM_FAST.*slot 1.*TX OFF.*Scan interrupted/,
