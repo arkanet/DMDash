@@ -1,3 +1,4 @@
+import { Protobuf } from "@meshtastic/core";
 import { inspectUf2 } from "./uf2";
 import { unzipSync } from "fflate";
 import { darkInstall, digest, inspect } from "./image";
@@ -98,6 +99,21 @@ export type Hardware = {
   softDevice?: string;
 };
 export function candidates(list: Hardware[], { target, hw }: { target: string; hw: number }) {
+  const model = Protobuf.Mesh.HardwareModel;
+  // DarkMesh 2.7.26 declares T096 as 127 but can report NRF52_UNKNOWN
+  // at runtime. Keep the original reading for the second USB check before DFU.
+  if (hw === model.NRF52_UNKNOWN) {
+    if (!target) return [];
+    const registered = list.find((h) => h.platformioTarget === target);
+    if (
+      target === "heltec-mesh-node-t096" &&
+      (!registered ||
+        (registered.hwModel === model.HELTEC_MESH_NODE_T096 &&
+          registered.architecture === "nrf52840"))
+    )
+      return [target];
+    if (!registered) return [];
+  }
   if (target) {
     const exact =
       list.find((h) => h.platformioTarget === target) ??

@@ -69,7 +69,8 @@ const boardHints: [RegExp, RegExp][] = [
   [/xiao/i, /xiao.*nrf/i],
   [/techo/i, /^t-echo/i],
   [/t1000/i, /t1000/i],
-  [/ht-n5262/i, /t114/i],
+  [/^Heltec-T096-v1$/i, /^heltec-mesh-node-t096$/i],
+  [/ht-n5262\b/i, /t114/i],
   [/thinknode[-_ ]?m1\b/i, /thinknode_m1/i],
   [/tracker l1/i, /tracker_l1/i],
 ];

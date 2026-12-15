@@ -4,16 +4,17 @@ import { Protobuf } from "@meshtastic/core";
 import { identify, monitor } from "./radio";
 import { candidates } from "./catalog";
 const { Mesh } = Protobuf;
-function simulation() {
+function simulation(pioEnv = "rak4631", hwModel = 9, metadataFirst = false) {
   const sent: Protobuf.Mesh.ToRadio[] = [];
   const port = {
     open: vi.fn(async () => {
       port.readable = new ReadableStream<Uint8Array>({
         start(controller) {
-          for (const payloadVariant of [
-            { case: "myInfo", value: { myNodeNum: 42, pioEnv: "rak4631" } },
-            { case: "metadata", value: { hwModel: 9, firmwareVersion: "2.7.26" } },
-          ] as const) {
+          const replies = [
+            { case: "myInfo", value: { myNodeNum: 42, pioEnv } },
+            { case: "metadata", value: { hwModel, firmwareVersion: "2.7.26" } },
+          ] as const;
+          for (const payloadVariant of metadataFirst ? [...replies].reverse() : replies) {
             const data = toBinary(
               Mesh.FromRadioSchema,
               create(Mesh.FromRadioSchema, { payloadVariant }),
@@ -61,6 +62,38 @@ describe("USB discovery", () => {
       fromBinary(Protobuf.Admin.AdminMessageSchema, p.value.payloadVariant.value.payload)
         .payloadVariant,
     ).toEqual({ case: "enterDfuModeRequest", value: true });
+  });
+  const target = "heltec-mesh-node-t096";
+  const t096 = {
+    platformioTarget: target,
+    hwModel: 127,
+    hwModelSlug: "HELTEC_MESH_NODE_T096",
+    architecture: "nrf52840",
+    displayName: "Heltec Mesh Node T096",
+  };
+  it.each([false, true])(
+    "recognizes the T096 by exact target with generic nRF52 metadata first=%s",
+    async (metadataFirst) => {
+      const { port, sent } = simulation(target, 36, metadataFirst);
+      const radio = await identify(port);
+      expect(candidates([t096], radio)).toEqual([target]);
+      expect(candidates([], radio)).toEqual([target]);
+      expect(radio.hw).toBe(36);
+      expect(sent).toHaveLength(1);
+      const changed = simulation(target, 127);
+      await expect(identify(changed.port, radio)).rejects.toThrow("Radio ID");
+      expect(changed.sent).toHaveLength(1);
+    },
+  );
+  it("accepts native T096 metadata but never infers it from a generic ID or a similar name", () => {
+    expect(candidates([t096], { hw: 127, target })).toEqual([target]);
+    expect(candidates([t096], { hw: 36, target: "" })).toEqual([]);
+    expect(candidates([t096], { hw: 36, target: target + "-tft" })).toEqual([]);
+    expect(() => candidates([t096], { hw: 9, target })).toThrow("hwModel 9");
+    expect(() => candidates([{ ...t096, architecture: "esp32" }], { hw: 36, target })).toThrow(
+      "hwModel 36",
+    );
+    expect(() => candidates([{ ...t096, hwModel: 9 }], { hw: 36, target })).toThrow("hwModel 36");
   });
   it("preserves variants and leaves ambiguous model IDs for manual selection", () => {
     const hw = ["tracksenger", "tracksenger-oled"].map((platformioTarget) => ({

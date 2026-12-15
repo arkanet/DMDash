@@ -62,6 +62,18 @@ describe("UF2 applications", () => {
     expect(() => checkDrive({ ...found, id: "nRF52840-TEcho-v1" }, file)).toThrow();
     expect(() => driveInfo("Board description only")).toThrow();
   });
+  it("distinguishes Heltec T096 and T114 bootloader volumes before copying UF2", async () => {
+    const target = "heltec-mesh-node-t096";
+    const other = "heltec-mesh-node-t114";
+    const t096 = driveInfo("Board-ID: Heltec-T096-v1\r\nSoftDevice: S140 6.1.1");
+    const t114 = driveInfo("Board-ID: HT-n5262");
+    expect(driveCandidates(t096, [target, other])).toEqual([target]);
+    expect(driveCandidates(t114, [target, other])).toEqual([other]);
+    const image = await inspectUf2("firmware-" + target + "-2.7.26.2871161.uf2", sample());
+    checkDrive(t096, image);
+    expect(() => checkDrive(t114, image)).toThrow(target);
+    expect(() => checkDrive(t096, { ...image, target: other })).toThrow(other);
+  });
   it("checks RP2040 separately", async () => {
     const pico = await inspectUf2("firmware-pico-2.7.26.uf2", sample(0xe48bff56, 0x10000000));
     checkDrive(driveInfo("Board-ID: RPI-RP2"), pico);

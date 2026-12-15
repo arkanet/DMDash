@@ -85,6 +85,14 @@ Vite e Vercel servono i manifest e i file di release e nightly tramite `/api/fir
 
 </details>
 
+### Heltec Mesh Node T096
+
+![Rilevamento T096 simulato sulla porta USB 239a:4405](darkmesh-web/detect-t096.png)
+
+La [variante DarkMesh](https://github.com/emp3r0r7/DarkMesh-Firmware/blob/28711617ab13e107dd80e897a890090e43aab906/variants/nrf52840/heltec_mesh_node_t096/platformio.ini#L2-L6) e il registro Meshtastic identificano la T096 con il modello 127. In DarkMesh 2.7.26 la [tabella nRF52](https://github.com/emp3r0r7/DarkMesh-Firmware/blob/28711617ab13e107dd80e897a890090e43aab906/src/platform/nrf52/architecture.h#L120-L144) non ha un caso T096 e può inviare [il valore generico 36](https://github.com/emp3r0r7/DarkMesh-Firmware/blob/28711617ab13e107dd80e897a890090e43aab906/src/mesh/generated/meshtastic/mesh.pb.h#L102) nei [metadati](https://github.com/emp3r0r7/DarkMesh-Firmware/blob/28711617ab13e107dd80e897a890090e43aab906/src/main.cpp#L1084).
+
+Con il valore 36, il flasher riconosce la T096 solo quando la radio dichiara esattamente `heltec-mesh-node-t096`. Il solo codice USB `239a:4405` è comune a più modelli. Prima del DFU il flasher ricontrolla numero del nodo, target e ID effettivo. Il volume UF2 `Heltec-T096-v1` viene distinto da quello della T114. [Illustrazione della T096](https://github.com/meshtastic/web-flasher/blob/c6e0b6df23cbfed46dd8a8633aa5ef82a42f9cc7/public/img/devices/heltec-t096.svg) da Meshtastic Web Flasher, GPL-3.0.
+
 ### Heltec V4 · ESP32-S3
 
 | Erase device e conferme | Registro durante la scrittura simulata |
@@ -136,13 +144,14 @@ Riferimenti tecnici [DarkMesh Firmware 2.7.26-darkmesh](https://github.com/emp3r
 
 | Prova | Esito |
 | --- | --- |
-| Workspace | 540 test superati in 75 file. Lint, formato, TypeScript e build PWA superati |
+| Workspace | 544 test superati in 75 file. Lint, formato, TypeScript e build PWA superati |
 | Chromium | Home verificata a 320, 360, 375, 390, 430, 640, 768, 1024 e 1280 px. Verificati collegamento iOS, larghezza MAPS, filtri, trascinamento BIN e ZIP, preparazione firmware, rilevamento seriale XIAO e Heltec V4, ritentativo dopo avvio lento, conferme di cancellazione, log e riapertura seriale, comando DFU e copia RAK4631 con periferiche simulate |
 | Cataloghi in Chromium | Con le risposte delle API hardware e versioni salvate per la prova, verificato il passaggio da DarkMesh a Meshtastic e ritorno. Il proxy ha scaricato i manifest reali con 125 varianti per 2.7.26.54e0d8d e 157 per 2.8.3.65961e2. Per 2.7.15.567b8ea il manifest ha restituito HTTP 404 e il selettore ha mantenuto 122 modelli dal registro. Preparati i file reali per Heltec V4 (aggiornamento e installazione completa), RAK4631 e Pico senza scrivere sulle radio |
+| Heltec T096 simulata | Chromium con seriale e volume UF2 simulati. Rilevamento con ID 36, richiesta DFU, controllo del volume, preparazione dei file reali DarkMesh 2.7.26.2871161 e Meshtastic 2.7.26.54e0d8d. Resta da verificare la radio fisica |
 | Heltec V4 simulata a 921600 baud | Tre percorsi verificati in Chromium con lo ZIP reale. Installazione completa con SHA-256, installazione completa con MD5 e aggiornamento con errore simulato `No serial data received.` durante la rilettura. In tutti e tre i casi risultano il comando di reset e la riapertura del monitor. Nel terzo compare l’avviso di verifica incompleta |
 | PWA in Chromium | Nella build di produzione locale un solo manifest e service worker attivo. Nelle build di preview Vercel la PWA è disattivata per evitare i reindirizzamenti alla pagina di autenticazione |
 | Preview Vercel | Risposte HTTP 200 ZIP per Heltec V4, RAK4631 e XIAO nRF52840 Kit, release DarkMesh v2.7.26.2871161 |
-| Controllo separato delle immagini hardware | `node scripts/check-device-images.mjs --strict` rimane rosso. Con le medesime sorgenti, mancano 88 associazioni contro 89 su main. Restano 15 differenze fra enum locali e firmware. Le 62 associazioni esistenti puntano a file presenti |
+| Controllo separato delle immagini hardware | `node scripts/check-device-images.mjs --strict` rimane rosso. Con le medesime sorgenti, mancano 87 associazioni contro 89 su main. Restano 15 differenze fra enum locali e firmware. Le 63 associazioni esistenti puntano a file presenti |
 | Connessioni e canali | Con profili simulati, verificati ricerca, filtro USB, cambio vista, disconnessione senza rimozione e indirizzo precompilato. QR centrati e decodificati in Chromium a 320, 360, 390, 430 e 1280 px. URL confrontati con quelli mostrati nell’interfaccia |
 | Heltec V4 fisica | Il 14 dicembre 2026 l’utente ha confermato il comportamento previsto per tutte le combinazioni delle opzioni di flash e il riavvio autonomo della scheda |
 | Prove fisiche rimanenti | Connessioni BLE e USB con il nuovo menu, ripristino Discovery, DFU e copia UF2 su hardware compatibile, controllo versione e regressione delle funzioni DarkMesh. Build iOS nativa non eseguita |

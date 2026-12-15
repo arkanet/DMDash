@@ -15,6 +15,7 @@ const hardwareModelToFilename: { [key: string]: string } = {
   T_ECHO_CARD: "t-echo.svg",
   T_ECHO_LITE: "t-echo.svg",
   T_ECHO_PLUS: "t-echo.svg",
+  HELTEC_MESH_NODE_T096: "heltec-t096.svg",
   HELTEC_MESH_NODE_T114: "heltec-mesh-node-t114.svg",
   HELTEC_MESH_NODE_T114_CASE: "heltec-mesh-node-t114-case.svg",
   HELTEC_V2_0: "heltec-v2.svg",

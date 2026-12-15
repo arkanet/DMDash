@@ -59,6 +59,7 @@ export async function identify(
     const writer = (port.writable as WritableStream<Uint8Array>).getWriter();
     const configId = 69420;
     const radio: Radio = { num: 0, target: "", hw: 0, version: "" };
+    let receivedMetadata = false;
     const decode = packets();
     const request = frame(
       create(Mesh.ToRadioSchema, { payloadVariant: { case: "wantConfigId", value: configId } }),
@@ -87,11 +88,18 @@ export async function identify(
           if (p.case === "myInfo") {
             radio.num = p.value.myNodeNum;
             radio.target = p.value.pioEnv.trim().toLowerCase();
+            if (receivedMetadata && (radio.hw || radio.target)) break receive;
           }
           if (p.case === "metadata") {
             radio.hw = p.value.hwModel || radio.hw;
             radio.version = p.value.firmwareVersion;
-            if (radio.hw || radio.target) break receive;
+            receivedMetadata = true;
+            // A generic nRF52 model needs myInfo.pioEnv, even if metadata came first.
+            if (
+              radio.target ||
+              (radio.hw && (radio.num || radio.hw !== Mesh.HardwareModel.NRF52_UNKNOWN))
+            )
+              break receive;
           }
           if (p.case === "nodeInfo" && radio.num && p.value.num === radio.num && p.value.user)
             radio.hw ||= p.value.user.hwModel;
