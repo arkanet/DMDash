@@ -188,7 +188,7 @@ Il catalogo visualizza il nome atteso prima del download. Per un file locale, tr
 | Monitor seriale | Registro esptool in tempo reale, riapertura opzionale a 115200 baud dopo il reset, stop, pulizia e salvataggio degli ultimi 65.536 caratteri | Durante il flash la porta è riservata a esptool. Su UF2 aprire il monitor manualmente al riavvio |
 | Altri strumenti | Collegamento al flasher ufficiale con il target selezionato | Provisioning BLE, Fastboot e Rockchip restano esterni |
 
-Riferimenti tecnici [DarkMesh Firmware 2.7.26-darkmesh](https://github.com/emp3r0r7/DarkMesh-Firmware/tree/2871161) e [Meshtastic Web Flasher](https://github.com/meshtastic/web-flasher/tree/c6e0b6d). Le illustrazioni [XIAO](https://github.com/meshtastic/web-flasher/blob/c6e0b6d/public/img/devices/seeed_xiao_nrf52_kit.svg) e [T096](https://github.com/meshtastic/web-flasher/blob/c6e0b6d/public/img/devices/heltec-t096.svg) sono escluse dalla GPL del codice secondo la [nota sugli SVG di Meshtastic](https://github.com/meshtastic/web-flasher/blob/c6e0b6d/public/img/devices/README.md). Verificare l’autorizzazione prima del merge.
+Riferimenti tecnici [DarkMesh Firmware 2.7.26-darkmesh](https://github.com/emp3r0r7/DarkMesh-Firmware/tree/2871161) e [Meshtastic Web Flasher](https://github.com/meshtastic/web-flasher/tree/c6e0b6d). Per XIAO e T096 la versione pubblicata usa icone schematiche di DarkMesh Web. Le schermate di sviluppo possono mostrare le illustrazioni precedenti.
 
 ## Verifiche prima del merge
 
@@ -206,6 +206,7 @@ Riferimenti tecnici [DarkMesh Firmware 2.7.26-darkmesh](https://github.com/emp3r
 | Controllo separato delle immagini hardware | `node scripts/check-device-images.mjs --strict` rimane rosso. Con le medesime sorgenti, mancano 87 associazioni contro 89 su main. Restano 15 differenze fra enum locali e firmware. Le 63 associazioni esistenti puntano a file presenti |
 | Connessioni e canali | Con profili simulati, verificati ricerca, filtro USB, cambio vista, disconnessione senza rimozione e indirizzo precompilato. QR centrati e decodificati in Chromium a 320, 360, 390, 430 e 1280 px. URL confrontati con quelli mostrati nell’interfaccia |
 | Heltec V4 fisica | Il 14 dicembre 2026 l’utente ha confermato il comportamento previsto per tutte le combinazioni delle opzioni di flash e il riavvio autonomo della scheda |
-| Prove fisiche rimanenti | Connessioni BLE e USB con il nuovo menu, ripristino Discovery, nuovo avviso sulla T096, DFU e copia UF2 sulle altre schede compatibili, controllo versione e regressione delle funzioni DarkMesh. Build iOS nativa non eseguita |
+| Discovery su radio fisica | L’utente ha ripetuto le prove il 15 dicembre 2026 e ha confermato il completamento senza riconnessioni manuali. La durata personalizzata è stata aggiunta dopo queste prove |
+| Prove fisiche rimanenti | Connessioni BLE e USB con il nuovo menu, nuovo avviso sulla T096, DFU e copia UF2 sulle altre schede compatibili, controllo versione e regressione delle funzioni DarkMesh. Build iOS nativa non eseguita |
 
-Per il controllo immagini sono stati usati i riferimenti previsti dallo script, DarkMesh 1838541 e 2a1f319 e Meshtastic ca22ccb. Il workflow GitHub di validazione esclude le bozze. Lasciare la PR in bozza fino alla revisione.
+Per il controllo immagini sono stati usati i riferimenti previsti dallo script, DarkMesh 1838541 e 2a1f319 e Meshtastic ca22ccb.
