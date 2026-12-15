@@ -172,7 +172,9 @@
       "label": "Ignora limite di Duty Cycle"
     },
     "overrideFrequency": {
-      "description": "Sovrascrivi frequenza",
+      "automatic": "Override disattivato (0). Frequenza automatica stimata {{frequency}} MHz.",
+      "description": "Imposta 0 per usare la frequenza automatica.",
+      "disable": "Disattiva override",
       "label": "Sovrascrivi frequenza"
     },
     "region": {

@@ -1,6 +1,7 @@
 import { useWaitForConfig } from "@app/core/hooks/useWaitForConfig";
 import { type LoRaValidation, LoRaValidationSchema } from "@app/validation/config/lora.ts";
 import { DynamicForm, type DynamicFormFormInit } from "@components/Form/DynamicForm.tsx";
+import { Button } from "@components/UI/Button.tsx";
 import type { FieldProps } from "@components/Form/DynamicFormField.tsx";
 import { useConfigTarget } from "@core/hooks/useConfigTarget.tsx";
 import {
@@ -53,10 +54,7 @@ export const LoRa = ({ onFormInit }: LoRaConfigProps) => {
     () => getDisplayedLoraChannelNum(effectiveLoraConfig, primaryChannelName),
     [effectiveLoraConfig, primaryChannelName],
   );
-  const displayedOverrideFrequency = useMemo(
-    () => getDisplayedLoraOverrideFrequency(effectiveLoraConfig, primaryChannelName),
-    [effectiveLoraConfig, primaryChannelName],
-  );
+
   const formValues = useMemo<LoRaValidation>(
     () => ({
       usePreset: effectiveLoraConfig.usePreset,
@@ -73,15 +71,16 @@ export const LoRa = ({ onFormInit }: LoRaConfigProps) => {
         effectiveLoraConfig.channelNum === 0 ? displayedChannelNum : effectiveLoraConfig.channelNum,
       overrideDutyCycle: effectiveLoraConfig.overrideDutyCycle,
       sx126xRxBoostedGain: effectiveLoraConfig.sx126xRxBoostedGain,
+      // Zero disables the override on the radio. Keep computed MHz out of the input.
       overrideFrequency:
         effectiveLoraConfig.overrideFrequency === 0
-          ? displayedOverrideFrequency
-          : effectiveLoraConfig.overrideFrequency,
+          ? 0
+          : getDisplayedLoraOverrideFrequency(effectiveLoraConfig, primaryChannelName),
       ignoreIncoming: effectiveLoraConfig.ignoreIncoming,
       ignoreMqtt: effectiveLoraConfig.ignoreMqtt,
       configOkToMqtt: effectiveLoraConfig.configOkToMqtt,
     }),
-    [displayedChannelNum, displayedOverrideFrequency, effectiveLoraConfig],
+    [displayedChannelNum, effectiveLoraConfig, primaryChannelName],
   );
   const previewFormValues = useMemo<LoRaValidation>(
     () => ({
@@ -150,12 +149,7 @@ export const LoRa = ({ onFormInit }: LoRaConfigProps) => {
         nextPreviewConfig,
         nextPrimaryChannelName,
       );
-      const nextDisplayedOverrideFrequency = getDisplayedLoraOverrideFrequency(
-        nextPreviewConfig,
-        nextPrimaryChannelName,
-      );
       const currentChannelNum = Number(nextValues.channelNum);
-      const currentOverrideFrequency = Number(nextValues.overrideFrequency);
 
       if (
         !channelNumDirty &&
@@ -169,24 +163,6 @@ export const LoRa = ({ onFormInit }: LoRaConfigProps) => {
         formMethods.setValue("channelNum", nextDisplayedChannelNum, {
           shouldDirty: false,
           shouldTouch: false,
-          shouldValidate: true,
-        });
-      }
-
-      if (
-        nextPreviewConfig.overrideFrequency === 0 &&
-        (name === "region" ||
-          name === "usePreset" ||
-          name === "modemPreset" ||
-          name === "bandwidth" ||
-          name === "channelNum" ||
-          name === "frequencyOffset" ||
-          name === "overrideFrequency") &&
-        currentOverrideFrequency !== nextDisplayedOverrideFrequency
-      ) {
-        formMethods.setValue("overrideFrequency", nextDisplayedOverrideFrequency, {
-          shouldDirty: overrideFrequencyDirty,
-          shouldTouch: overrideFrequencyDirty,
           shouldValidate: true,
         });
       }
@@ -219,10 +195,17 @@ export const LoRa = ({ onFormInit }: LoRaConfigProps) => {
     return options;
   }, [slotPreviewChannelNum, slotPreviewConfig]);
 
+  const automatic = slotPreviewConfig.overrideFrequency === 0;
+  const autoMHz = automatic
+    ? getDisplayedLoraOverrideFrequency(slotPreviewConfig, slotPreviewPrimaryChannelName)
+    : 0;
+
   const onSubmit = (data: LoRaValidation) => {
-    const normalizedData = normalizeLoRaConfigForSubmit(data, baseLoraConfig, {
+    const normalizedData = normalizeLoRaConfigForSubmit(data, effectiveLoraConfig, {
       channelNum: methodsRef.current?.getFieldState("channelNum").isDirty ?? false,
-      overrideFrequency: methodsRef.current?.getFieldState("overrideFrequency").isDirty ?? false,
+      overrideFrequency:
+        data.overrideFrequency === 0 ||
+        !!methodsRef.current?.getFieldState("overrideFrequency").isDirty,
     });
 
     if (deepCompareConfig(baseLoraConfig, normalizedData, true)) {
@@ -231,6 +214,13 @@ export const LoRa = ({ onFormInit }: LoRaConfigProps) => {
     }
 
     setChange({ type: "config", variant: "lora" }, normalizedData, baseLoraConfig);
+  };
+
+  const disableOverride = () => {
+    if (!formMethods) return;
+    formMethods.setValue("overrideFrequency", 0, { shouldDirty: true, shouldTouch: true });
+    // Programmatic updates do not bubble through DynamicForm's onChange.
+    void formMethods.handleSubmit(onSubmit)();
   };
 
   const waveformFields: FieldProps<LoRaValidation>[] = slotPreviewConfig.usePreset
@@ -383,9 +373,26 @@ export const LoRa = ({ onFormInit }: LoRaConfigProps) => {
               type: "text",
               name: "overrideFrequency",
               label: t("lora.overrideFrequency.label"),
-              description: t("lora.overrideFrequency.description"),
+              description:
+                automatic && autoMHz > 0
+                  ? t("lora.overrideFrequency.automatic", { frequency: autoMHz.toFixed(3) })
+                  : t("lora.overrideFrequency.description"),
+              afterInput: (
+                <Button
+                  className="mt-2 w-full whitespace-normal"
+                  variant="outline"
+                  disabled={
+                    !formMethods ||
+                    (automatic && !formMethods.getFieldState("overrideFrequency").invalid)
+                  }
+                  onClick={disableOverride}
+                >
+                  {t("lora.overrideFrequency.disable")}
+                </Button>
+              ),
               properties: {
                 suffix: t("unit.megahertz"),
+                className: "pr-16",
                 inputMode: "decimal",
                 lang: "en",
                 pattern: "^\\d+(\\.\\d{0,3})?$",
