@@ -1,3 +1,5 @@
+import { PhoneGps } from "@app/darkmesh/phoneGps/PhoneGps";
+import { usePhoneGps } from "@app/darkmesh/phoneGps/provider";
 import { useWaitForConfig } from "@app/core/hooks/useWaitForConfig";
 import {
   type PositionValidation,
@@ -11,7 +13,7 @@ import { useNodeDB } from "@core/stores";
 import { deepCompareConfig } from "@core/utils/deepCompareConfig.ts";
 import { positionPoint } from "@core/utils/geo.ts";
 import { Protobuf } from "@meshtastic/core";
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 
 interface PositionConfigProps {
@@ -20,15 +22,29 @@ interface PositionConfigProps {
 export const Position = ({ onFormInit }: PositionConfigProps) => {
   useWaitForConfig({ configCase: "position" });
 
-  const { setChange, config, getEffectiveConfig, removeChange, queueAdminMessage, targetNodeNum } =
-    useConfigTarget();
+  const {
+    isRemote,
+    setChange,
+    config,
+    getEffectiveConfig,
+    removeChange,
+    queueAdminMessage,
+    targetNodeNum,
+  } = useConfigTarget();
   const { getNode } = useNodeDB();
   const { flagsValue, activeFlags, toggleFlag, getAllFlags } = usePositionFlags(
     getEffectiveConfig("position")?.positionFlags ?? 0,
   );
   const { t } = useTranslation("config");
 
-  const currentPosition = getNode(targetNodeNum)?.position;
+  const tracking = usePhoneGps((s) => !!s.session);
+  const methods = useRef<Parameters<typeof onFormInit>[0] | null>(null);
+  const reported = getNode(targetNodeNum)?.position;
+  // Never prefill a permanent location from a live phone fix.
+  const currentPosition =
+    !isRemote && reported?.locationSource === Protobuf.Mesh.Position_LocSource.LOC_EXTERNAL
+      ? undefined
+      : reported;
 
   const effectiveConfig = getEffectiveConfig("position");
   const displayUnits = getEffectiveConfig("display")?.units;
@@ -95,13 +111,16 @@ export const Position = ({ onFormInit }: PositionConfigProps) => {
     [toggleFlag],
   );
 
-  return (
+  const form = (
     <DynamicForm<PositionValidation>
       onSubmit={(data) => {
         data.positionFlags = flagsValue;
         return onSubmit(data);
       }}
-      onFormInit={onFormInit}
+      onFormInit={(api) => {
+        methods.current = api;
+        onFormInit(api);
+      }}
       validationSchema={PositionValidationSchema}
       defaultValues={config.position}
       values={formValues}
@@ -284,5 +303,24 @@ export const Position = ({ onFormInit }: PositionConfigProps) => {
         },
       ]}
     />
+  );
+  if (isRemote) return form;
+  return (
+    <>
+      <PhoneGps
+        key={targetNodeNum}
+        fixed={!!effectiveConfig?.fixedPosition}
+        fill={(latitude, longitude) => {
+          const api = methods.current;
+          if (!api?.getValues("fixedPosition")) return;
+          api.setValue("latitude", latitude, { shouldDirty: true });
+          api.setValue("longitude", longitude, { shouldDirty: true });
+          void api.handleSubmit(onSubmit)();
+        }}
+      />
+      <fieldset disabled={tracking} className="min-w-0">
+        {form}
+      </fieldset>
+    </>
   );
 };

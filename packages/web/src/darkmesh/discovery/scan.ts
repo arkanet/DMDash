@@ -148,7 +148,14 @@ export function pending(id: number) {
 // DeviceStore reuses a saved device across reconnects. Require the current
 // transport to have actually delivered the identity, CH0 and radio config.
 type Link = NonNullable<Device["connection"]>;
-const snapshots = new WeakMap<Link, { self?: number; primary?: boolean; lora?: boolean }>();
+const snapshots = new WeakMap<
+  Link,
+  { self?: number; primary?: boolean; lora?: boolean; position?: boolean }
+>();
+export function hasPositionSnapshot(link: Link, node: number) {
+  const snapshot = snapshots.get(link);
+  return snapshot?.self === node && snapshot.position === true;
+}
 export function hasRadioSnapshot(link: Link) {
   const snapshot = snapshots.get(link);
   return !!(snapshot?.self && snapshot.primary && snapshot.lora);
@@ -173,7 +180,7 @@ export function observeRadio(
   if (retry) retryStalled.set(link, retry);
   if (reconnect && watchAvailable !== undefined) watchSupport.set(link, watchAvailable);
   if (reconnect) handlers.set(link, reconnect);
-  const snapshot: { self?: number; primary?: boolean; lora?: boolean } = {};
+  const snapshot: { self?: number; primary?: boolean; lora?: boolean; position?: boolean } = {};
   snapshots.set(link, snapshot);
   link.events.onMyNodeInfo.subscribe((info) => {
     snapshot.self = info.myNodeNum;
@@ -183,6 +190,7 @@ export function observeRadio(
   });
   link.events.onConfigPacket.subscribe((config) => {
     if (config.payloadVariant.case === "lora") snapshot.lora = true;
+    if (config.payloadVariant.case === "position") snapshot.position = true;
   });
 }
 // A preset changes only the LoRa config. The firmware keeps the channel
