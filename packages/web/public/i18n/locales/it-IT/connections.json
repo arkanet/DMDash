@@ -1,6 +1,7 @@
 {
   "none": "Nessuno (disattiva)",
   "connectedRadio": "Connesso alla radio",
+  "bleConfigTimeout": "Tempo scaduto durante la lettura della configurazione Bluetooth.",
   "notConnected": "Non connesso",
   "ipAddress": "Indirizzo IP o nome host",
   "useAddress": "Aggiungi indirizzo di rete",

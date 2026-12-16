@@ -1,6 +1,7 @@
 {
   "none": "None (disable)",
   "connectedRadio": "Connected to radio",
+  "bleConfigTimeout": "Bluetooth configuration timed out.",
   "notConnected": "Not connected",
   "ipAddress": "IP address or hostname",
   "useAddress": "Add network address",

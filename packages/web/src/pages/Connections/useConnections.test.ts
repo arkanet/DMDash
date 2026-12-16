@@ -974,3 +974,94 @@ it.each([
     localStorage.clear();
   });
 });
+
+it.each(["slow NodeDB", "saved radio", "silent", "unrelated traffic"])(
+  "Android BLE setup handles %s without assuming a reboot",
+  async (mode) => {
+    vi.useFakeTimers();
+    const requestDevice = vi.fn();
+    vi.stubGlobal("navigator", { userAgent: "Android Chrome", bluetooth: { requestDevice } });
+    // Use the real Android GATT pacing, wire decoder and completion nonce.
+    const writes: string[] = [];
+    let nonce: number | undefined;
+    let nodes = 0;
+    const radio = Object.assign(new EventTarget(), { id: "android", name: "Meshtastic" });
+    const data = Object.assign(new EventTarget(), {
+      startNotifications: async () => {},
+      writeValue: async (bytes: ArrayBuffer) => {
+        const request = fromBinary(
+          Protobuf.Mesh.ToRadioSchema,
+          new Uint8Array(bytes),
+        ).payloadVariant;
+        writes.push(String(request.case));
+        if (request.case === "wantConfigId") nonce = request.value;
+      },
+      readValue: async () => {
+        if (nonce === undefined || mode === "silent") return new DataView(new ArrayBuffer(0));
+        const payloadVariant: Protobuf.Mesh.FromRadio["payloadVariant"] =
+          mode === "unrelated traffic"
+            ? { case: "queueStatus", value: create(Protobuf.Mesh.QueueStatusSchema) }
+            : nodes < 260
+              ? { case: "nodeInfo", value: create(Protobuf.Mesh.NodeInfoSchema, { num: ++nodes }) }
+              : { case: "configCompleteId", value: nonce };
+        if (payloadVariant.case === "configCompleteId") nonce = undefined;
+        const bytes = toBinary(
+          Protobuf.Mesh.FromRadioSchema,
+          create(Protobuf.Mesh.FromRadioSchema, { payloadVariant }),
+        );
+        return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      },
+    });
+    const gatt = {
+      connected: true,
+      device: radio,
+      connect: vi.fn(async () => gatt),
+      disconnect: vi.fn(() => {
+        gatt.connected = false;
+      }),
+      getPrimaryService: async () => ({ getCharacteristic: async () => data }),
+    };
+    const bt = Object.assign(radio, { gatt }) as unknown as BluetoothDevice;
+    requestDevice.mockResolvedValue(bt);
+    const { result } = renderHook(() => useConnections());
+    await act(async () => {
+      const conn = result.current.addConnection(
+        { type: "bluetooth", name: "Test", deviceId: bt.id },
+        mode === "saved radio" ? undefined : bt,
+      );
+      if (mode === "saved radio") {
+        useDeviceStore
+          .getState()
+          .updateSavedConnection(conn.id, { lastConnectedAt: Date.now() - 60000 });
+      }
+      const saved = () =>
+        useDeviceStore
+          .getState()
+          .getSavedConnections()
+          .find((c) => c.id === conn.id)!;
+      const opening = result.current.connect(conn.id, { allowPrompt: true });
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(await opening).toBe(true);
+      await vi.advanceTimersByTimeAsync(46000);
+      if (mode === "slow NodeDB" || mode === "saved radio") {
+        expect(nodes).toBeGreaterThan(100);
+        expect(saved().status).toBe("configuring");
+        await vi.advanceTimersByTimeAsync(60000);
+        expect(nodes).toBe(260);
+        expect(saved().status).toBe("configured");
+        expect(gatt.disconnect).not.toHaveBeenCalled();
+      } else {
+        expect(saved().status).toBe("error");
+        expect(saved().error).toMatch(/configuration/i);
+        expect(saved().error).not.toMatch(/reboot|reconnecting/i);
+        await vi.advanceTimersByTimeAsync(180000);
+        expect(saved().error).toMatch(/configuration/i);
+        expect(gatt.disconnect).toHaveBeenCalledOnce();
+      }
+      expect(gatt.connect).toHaveBeenCalledOnce();
+      expect(requestDevice).toHaveBeenCalledTimes(mode === "saved radio" ? 1 : 0);
+      expect(writes.filter((w) => w !== "heartbeat")).toEqual(["wantConfigId"]);
+      await result.current.removeConnection(conn.id);
+    });
+  },
+);

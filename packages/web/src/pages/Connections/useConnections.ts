@@ -33,6 +33,7 @@ import { MeshDevice, Types } from "@meshtastic/core";
 import { TransportHTTP } from "@meshtastic/transport-http";
 import { TransportWebBluetooth } from "@meshtastic/transport-web-bluetooth";
 import { TransportWebSerial } from "@meshtastic/transport-web-serial";
+import i18next from "i18next";
 import { useCallback, useRef } from "react";
 
 // Local storage for cleanup only (not in Zustand)
@@ -96,6 +97,8 @@ async function waitForAdvertisement(
 // PhoneAPI.h SPECIAL_NONCE_ONLY_CONFIG. Request the local configuration
 // without replaying the remote NodeDB on each Discovery reboot.
 const ONLY_CONFIG = 69420;
+const BLE_CONFIG_IDLE_MS = 45_000;
+const BLE_CONFIG_MAX_MS = 10 * 60_000;
 const DISCOVERY_CONFIG_IDLE_MS = 10000;
 const REBOOT_RETRY_MS = 22000;
 const IGNORE_EARLY_BEACONS_MS = 7000;
@@ -917,27 +920,37 @@ export function useConnections() {
       device.setConnectionPhase("configuring");
       updateStatus(id, isReconnectAttempt ? "reconnecting" : "configuring");
 
-      // A connected GATT server can stop sending data partway through
-      // configuration. Retire that transport and retry within the same window.
+      // Android paces every GATT read. A full NodeDB can take minutes even
+      // on a healthy link. Bound idle time and keep an absolute ceiling for
+      // repeated frames. Existing reconnect windows still expire independently.
+      const configDeadline = Date.now() + BLE_CONFIG_MAX_MS;
       let configTimer: ReturnType<typeof setTimeout> | undefined;
       const armConfigTimer = () => {
         clearTimeout(configTimer);
         configTimer = setTimeout(
           () => {
             if (!isCurrent() || isCurrentRuntimeConfigured() || userDisconnects.has(id)) return;
+            const { currentConnection } = getCurrentRuntimeState();
+            if (!currentConnection || currentConnection.status === "error") return;
             discovery?.("config-stalled");
-            markConnectionLost(id, EXPECTED_RECONNECT_MESSAGE);
-            scheduleConnectionReconnect(id);
+            const retry = shouldAutoReconnect(currentConnection);
+            const message = isExpectedReconnectActive(currentConnection)
+              ? EXPECTED_RECONNECT_MESSAGE
+              : i18next.t("connections:bleConfigTimeout", "Bluetooth configuration timed out.");
+            markConnectionLost(id, message);
+            if (retry) scheduleConnectionReconnect(id);
+            else resetConnectionReconnect(id);
           },
-          discovery ? DISCOVERY_CONFIG_IDLE_MS : 45000,
+          discovery
+            ? DISCOVERY_CONFIG_IDLE_MS
+            : Math.min(BLE_CONFIG_IDLE_MS, Math.max(0, configDeadline - Date.now())),
         );
       };
       if (btDevice) armConfigTimer();
-      // Slow but progressing handshakes must not restart at a fixed 20s.
-      // Only configuration frames count. The overall 60s budget never moves.
+      // Mesh traffic and heartbeats do not prove configuration progress.
       let firstFrame = true;
       let configFinished = false;
-      const stopProgress = discovery
+      const stopProgress = btDevice
         ? meshDevice.events.onFromRadio.subscribe(({ payloadVariant }) => {
             switch (payloadVariant.case) {
               case "myInfo":
@@ -947,7 +960,7 @@ export function useConnections() {
               case "moduleConfig":
               case "nodeInfo":
               case "fileInfo":
-                if (firstFrame) discovery("config-started");
+                if (firstFrame) discovery?.("config-started");
                 firstFrame = false;
                 armConfigTimer();
             }
