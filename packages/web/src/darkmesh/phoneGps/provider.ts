@@ -11,6 +11,7 @@ type Status = "off" | "waiting" | "paused" | "live" | "inaccurate" | "failed" | 
 type State = {
   session?: Session;
   status: Status;
+  sentAt?: number;
   last?: { time: number; accuracy: number };
   clearing?: number;
   error?: number;
@@ -96,7 +97,13 @@ export function startPhoneGps(device: Device, options: Options) {
   )
     return;
   cleared.delete(device.connection);
-  update({ session: { ...options, node }, status: "waiting", last: undefined, wakeFailed: false });
+  update({
+    session: { ...options, node },
+    status: "waiting",
+    last: undefined,
+    sentAt: undefined,
+    wakeFailed: false,
+  });
 }
 
 function forget(node: number) {
@@ -107,7 +114,7 @@ function forget(node: number) {
 export function stopPhoneGps(status: "off" | "denied" = "off") {
   const session = current().session;
   if (!session) return;
-  update({ session: undefined, status, last: undefined, wakeFailed: false });
+  update({ session: undefined, status, last: undefined, sentAt: undefined, wakeFailed: false });
   if (needsClear(session.node)) forget(session.node);
 }
 
@@ -156,7 +163,6 @@ function watch(device: Device, session: Session, latest: { current: Device | und
   const node = session.node;
   let alive = true;
   let busy = false;
-  let sent = -Infinity;
   let lock: WakeLockSentinel | undefined;
   const active = () =>
     alive &&
@@ -182,9 +188,12 @@ function watch(device: Device, session: Session, latest: { current: Device | und
       update({ status: "inaccurate" });
       return;
     }
-    if (performance.now() - sent < session.interval * 1000) return;
+    // Visibility changes, Discovery and BLE reconnects replace the watcher, not the session.
+    const now = performance.now();
+    const previous = current().sentAt;
+    if (previous !== undefined && now - previous < session.interval * 1000) return;
     busy = true;
-    sent = performance.now();
+    update({ sentAt: now });
     const data = create(Protobuf.Mesh.PositionSchema, {
       latitudeI: Math.round(fix.coords.latitude * 1e7),
       longitudeI: Math.round(fix.coords.longitude * 1e7),

@@ -239,3 +239,28 @@ it("recovers a cleanup marker on reload without resuming sharing or erasing a fi
   expect(needsClear(42)).toBe(false);
   expect(watchPosition).not.toHaveBeenCalled();
 });
+it("preserves the send interval through Discovery and a new connection to the same node", async () => {
+  const clock = vi.spyOn(performance, "now").mockReturnValue(1000);
+  const { rerender } = mount();
+  await act(async () => watchPosition.mock.calls[0][0](fix()));
+  expect(device.connection!.sendPacket).toHaveBeenCalledOnce();
+  act(() => {
+    useScan.setState({ phase: "listen" });
+  });
+  clock.mockReturnValue(3000);
+  act(() => {
+    useScan.setState({ phase: "idle" });
+  });
+  await act(async () => watchPosition.mock.calls[1][0](fix()));
+  expect(device.connection!.sendPacket).toHaveBeenCalledOnce();
+  device = radio();
+  rerender();
+  const next = watchPosition.mock.calls[2][0];
+  clock.mockReturnValue(30999);
+  await act(async () => next(fix()));
+  expect(device.connection!.sendPacket).not.toHaveBeenCalled();
+  clock.mockReturnValue(31000);
+  await act(async () => next(fix()));
+  expect(device.connection!.sendPacket).toHaveBeenCalledOnce();
+  clock.mockRestore();
+});
