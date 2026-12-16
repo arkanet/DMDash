@@ -249,6 +249,35 @@ describe("NodeDB store", () => {
     expect(db.getNodeError(10)).toBeUndefined();
   });
 
+  it("keeps local phone fixes out of IndexedDB and removes derived distances without losing peers", async () => {
+    const { useNodeDBStore } = await freshStore();
+    const db = useNodeDBStore.getState().addNodeDB(35);
+    db.setNodeNum(42);
+    const position = makePosition({
+      latitudeI: 420000000,
+      longitudeI: 120000000,
+      locationSource: 3,
+    });
+    db.addNode(makeNode(43, { position }));
+    db.addNode(makeNode(42));
+    db.addPosition({ from: 42, data: position } as any);
+    db.processPacket({ from: 42, time: 1234, snr: 3, hopStart: 2, hopLimit: 2 });
+    expect(db.getNode(42)?.position).toBeDefined();
+    expect(idbMem.get("nodeinfo:35:42")).toBeDefined();
+    expect(idbMem.get("nodeinfo:35:42").position).toBeUndefined();
+    expect(idbMem.get("nodeinfo:35:43").position.latitudeI).toBe(420000000);
+    db.clearPhonePosition();
+    expect(db.getNode(42)?.position).toBeUndefined();
+    expect(db.getNode(43)?.position).toBeDefined();
+    expect(db.getNode(43)).not.toHaveProperty("distanceKm");
+    db.addPosition({
+      from: 42,
+      data: makePosition({ latitudeI: 410000000, longitudeI: 120000000, locationSource: 2 }),
+    } as any);
+    db.clearPhonePosition();
+    expect(db.getNode(42)?.position?.latitudeI).toBe(410000000);
+  });
+
   it("getMyNode returns undefined before setNodeNum; works after", async () => {
     const { useNodeDBStore } = await freshStore();
     const db = useNodeDBStore.getState().addNodeDB(1);

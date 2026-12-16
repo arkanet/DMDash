@@ -1,3 +1,5 @@
+import { PhoneGpsStop } from "./darkmesh/phoneGps/PhoneGps";
+import { usePhoneGpsRuntime } from "./darkmesh/phoneGps/provider";
 import { useScan, pending, scan, ready, verifyLateRestore } from "./darkmesh/discovery/scan";
 import { ResumeScan, RestoreNotice, ScanProgress } from "./darkmesh/discovery/Discovery";
 import { DeviceWrapper } from "@app/DeviceWrapper.tsx";
@@ -305,6 +307,7 @@ export function App() {
       : undefined;
   const shouldRedirectToConnections = shouldGuardLostConnection && !isHoldingLostConnectionGrace;
   const scanning = useScan((s) => s.phase !== "idle");
+  usePhoneGpsRuntime(device, scanning);
   useCommandPaletteShortcut(Boolean(deviceForAppShell) && !scanning);
   useEffect(() => {
     if (!scanning && hasUsableDevice && device) void verifyLateRestore(device);
@@ -457,6 +460,7 @@ export function App() {
               {isConnectionsRoute ? (
                 <div className="flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden">
                   <div className="min-h-0 flex-1 overflow-y-auto">
+                    <PhoneGpsStop />
                     {device ? <DeviceConnectionProgress phase={device.connectionPhase} /> : null}
                     <Outlet />
                   </div>

@@ -1,3 +1,4 @@
+import { PhoneGpsStatus } from "@app/darkmesh/phoneGps/PhoneGps";
 import type { ConnectionStatus } from "@app/core/stores/deviceStore/types.ts";
 import { cn } from "@core/utils/cn.ts";
 import type { Protobuf } from "@meshtastic/core";
@@ -217,6 +218,7 @@ export const DeviceInfoPanel = ({
         </button>
       )}
 
+      {!isCollapsed && <PhoneGpsStatus />}
       {!isCollapsed && <div className="my-2 h-px bg-gray-200 dark:bg-gray-700 flex-shrink-0" />}
 
       <div
@@ -249,6 +251,7 @@ export const DeviceInfoPanel = ({
         })}
       </div>
 
+      {!isCollapsed && <PhoneGpsStatus />}
       {!isCollapsed && <div className="my-2 h-px bg-gray-200 dark:bg-gray-700 flex-shrink-0" />}
 
       <div

@@ -49,6 +49,7 @@ export interface NodeDB extends NodeDBData {
   processPacket: (data: ProcessPacketParams) => void;
   addTelemetry: (telemetry: Types.PacketMetadata<Protobuf.Telemetry.Telemetry>) => void;
   addUser: (user: Types.PacketMetadata<Protobuf.Mesh.User>) => void;
+  clearPhonePosition: () => void;
   addPosition: (position: Types.PacketMetadata<Protobuf.Mesh.Position>) => void;
   updateNodeStatus: (nodeNum: number, status?: string) => void;
   markNodeStatusRead: (nodeNum: number) => void;
@@ -217,6 +218,18 @@ function nodeDBFactory(
   const environmentMetricsMap = new Map<number, Protobuf.Telemetry.EnvironmentMetrics>();
   const powerMetricsMap = new Map<number, Protobuf.Telemetry.PowerMetrics>();
 
+  const external = Protobuf.Mesh.Position_LocSource.LOC_EXTERNAL;
+  // Any packet (including telemetry) can cause a whole NodeInfo to be persisted.
+  function persistNode(node: Protobuf.Mesh.NodeInfo) {
+    const self = get().nodeDBs.get(id)?.myNodeNum;
+    const record = { ...node } as NodeInfoWithExtras;
+    delete record.distanceKm;
+    if (node.num === self && record.position?.locationSource === external) {
+      delete record.position;
+    }
+    return nodeinfoPersistence.putNode(id, record);
+  }
+
   return {
     id,
     myNodeNum,
@@ -334,9 +347,9 @@ function nodeDBFactory(
       try {
         const persisted = get().nodeDBs.get(id)?.nodeMap.get(node.num);
         if (persisted) {
-          nodeinfoPersistence
-            .putNode(id, persisted)
-            .catch((_e) => console.warn("nodeinfoPersistence.putNode failed", _e));
+          persistNode(persisted).catch((_e) =>
+            console.warn("nodeinfoPersistence.putNode failed", _e),
+          );
         }
       } catch (e) {
         console.warn("nodeinfoPersistence: failed to persist node after addNode", e);
@@ -432,7 +445,7 @@ function nodeDBFactory(
             .clearDb(id)
             .then(() => {
               if (myNode) {
-                return nodeinfoPersistence.putNode(id, myNode);
+                return persistNode(myNode);
               }
             })
             .catch((_e) => console.warn("nodeinfoPersistence.clearDb+put failed", _e));
@@ -736,9 +749,9 @@ function nodeDBFactory(
       try {
         const persisted = get().nodeDBs.get(id)?.nodeMap.get(data.from);
         if (persisted) {
-          nodeinfoPersistence
-            .putNode(id, persisted)
-            .catch((_e) => console.warn("nodeinfoPersistence.putNode failed", _e));
+          persistNode(persisted).catch((_e) =>
+            console.warn("nodeinfoPersistence.putNode failed", _e),
+          );
         }
       } catch (e) {
         console.warn("nodeinfoPersistence: failed to persist node after processPacket", e);
@@ -834,9 +847,9 @@ function nodeDBFactory(
       try {
         const persisted = get().nodeDBs.get(id)?.nodeMap.get(telemetry.from);
         if (persisted) {
-          nodeinfoPersistence
-            .putNode(id, persisted)
-            .catch((_e) => console.warn("nodeinfoPersistence.putNode failed", _e));
+          persistNode(persisted).catch((_e) =>
+            console.warn("nodeinfoPersistence.putNode failed", _e),
+          );
         }
       } catch (e) {
         console.warn("nodeinfoPersistence: failed to persist node after addTelemetry", e);
@@ -914,9 +927,9 @@ function nodeDBFactory(
       try {
         const persisted = get().nodeDBs.get(id)?.nodeMap.get(user.from);
         if (persisted) {
-          nodeinfoPersistence
-            .putNode(id, persisted)
-            .catch((_e) => console.warn("nodeinfoPersistence.putNode failed", _e));
+          persistNode(persisted).catch((_e) =>
+            console.warn("nodeinfoPersistence.putNode failed", _e),
+          );
         }
       } catch (e) {
         console.warn("nodeinfoPersistence: failed to persist node after addUser", e);
@@ -930,6 +943,22 @@ function nodeDBFactory(
         "user packet",
         nodeDB?.myNodeNum,
       );
+    },
+
+    clearPhonePosition: () => {
+      set(
+        produce<PrivateNodeDBState>((draft) => {
+          const db = draft.nodeDBs.get(id);
+          if (!db?.myNodeNum) return;
+          const self = db.nodeMap.get(db.myNodeNum);
+          if (self?.position?.locationSource !== external) return;
+          delete self.position;
+          for (const node of db.nodeMap.values()) delete (node as NodeInfoWithExtras).distanceKm;
+        }),
+      );
+      const db = get().nodeDBs.get(id);
+      const self = db?.myNodeNum && db.nodeMap.get(db.myNodeNum);
+      if (self) void persistNode(self);
     },
 
     addPosition: (position) => {
@@ -1009,9 +1038,9 @@ function nodeDBFactory(
       try {
         const persisted = get().nodeDBs.get(id)?.nodeMap.get(position.from);
         if (persisted) {
-          nodeinfoPersistence
-            .putNode(id, persisted)
-            .catch((_e) => console.warn("nodeinfoPersistence.putNode failed", _e));
+          persistNode(persisted).catch((_e) =>
+            console.warn("nodeinfoPersistence.putNode failed", _e),
+          );
         }
       } catch (e) {
         console.warn("nodeinfoPersistence: failed to persist node after addPosition", e);
@@ -1060,9 +1089,9 @@ function nodeDBFactory(
       try {
         const persisted = get().nodeDBs.get(id)?.nodeMap.get(nodeNum);
         if (persisted) {
-          nodeinfoPersistence
-            .putNode(id, persisted)
-            .catch((_e) => console.warn("nodeinfoPersistence.putNode failed", _e));
+          persistNode(persisted).catch((_e) =>
+            console.warn("nodeinfoPersistence.putNode failed", _e),
+          );
         }
       } catch (e) {
         console.warn("nodeinfoPersistence: failed to persist node after updateNodeStatus", e);
@@ -1104,9 +1133,9 @@ function nodeDBFactory(
       try {
         const persisted = get().nodeDBs.get(id)?.nodeMap.get(nodeNum);
         if (persisted) {
-          nodeinfoPersistence
-            .putNode(id, persisted)
-            .catch((_e) => console.warn("nodeinfoPersistence.putNode failed", _e));
+          persistNode(persisted).catch((_e) =>
+            console.warn("nodeinfoPersistence.putNode failed", _e),
+          );
         }
       } catch (e) {
         console.warn("nodeinfoPersistence: failed to persist node after markNodeStatusRead", e);
@@ -1243,9 +1272,9 @@ function nodeDBFactory(
       try {
         const persisted = get().nodeDBs.get(id)?.nodeMap.get(nodeNum);
         if (persisted) {
-          nodeinfoPersistence
-            .putNode(id, persisted)
-            .catch((_e) => console.warn("nodeinfoPersistence.putNode failed", _e));
+          persistNode(persisted).catch((_e) =>
+            console.warn("nodeinfoPersistence.putNode failed", _e),
+          );
         }
       } catch (e) {
         console.warn("nodeinfoPersistence: failed to persist node after updateFavorite", e);
@@ -1273,9 +1302,9 @@ function nodeDBFactory(
       try {
         const persisted = get().nodeDBs.get(id)?.nodeMap.get(nodeNum);
         if (persisted) {
-          nodeinfoPersistence
-            .putNode(id, persisted)
-            .catch((e) => console.warn("nodeinfoPersistence.putNode failed", e));
+          persistNode(persisted).catch((e) =>
+            console.warn("nodeinfoPersistence.putNode failed", e),
+          );
         }
       } catch (e) {
         console.warn("nodeinfoPersistence: failed to persist node after updateIgnore", e);

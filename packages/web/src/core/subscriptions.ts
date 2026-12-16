@@ -1,3 +1,4 @@
+import { ignorePhoneEcho } from "@app/darkmesh/phoneGps/provider";
 import { useDarkMeshStore } from "@app/darkmesh/store.ts";
 import PacketToMessageDTO from "@core/dto/PacketToMessageDTO.ts";
 import { useNewNodeNum } from "@core/hooks/useNewNodeNum";
@@ -299,6 +300,11 @@ export const subscribeAll = (
   });
 
   connection.events.onPositionPacket.subscribe((position) => {
+    if (
+      !isCurrent() ||
+      (position.from === myNodeNum && ignorePhoneEcho(connection, myNodeNum, position.data))
+    )
+      return;
     nodeDB.addPosition(position);
     recordDirectNodeResponse(position);
   });
@@ -312,7 +318,12 @@ export const subscribeAll = (
   // Nodes are added via subscriptions.ts and stored in nodeDB
   // Configuration is handled directly by meshDevice.configure() in useConnections
   connection.events.onNodeInfoPacket.subscribe((nodeInfo) => {
-    nodeDB.addNode(nodeInfo);
+    if (!isCurrent()) return;
+    nodeDB.addNode(
+      nodeInfo.num === myNodeNum && ignorePhoneEcho(connection, myNodeNum, nodeInfo.position)
+        ? { ...nodeInfo, position: undefined }
+        : nodeInfo,
+    );
     recordNodeResponse(nodeInfo.num);
   });
 
