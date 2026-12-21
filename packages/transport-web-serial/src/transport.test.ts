@@ -19,10 +19,7 @@ function stubCoreTransforms() {
       },
     });
 
-  const transform = Utils.toDeviceStream;
-  const restoreTo = vi
-    .spyOn(Utils, "toDeviceStream", "get")
-    .mockReturnValue(toDevice as unknown as typeof transform);
+  const restoreTo = vi.spyOn(Utils, "toDeviceStream").mockImplementation(toDevice);
 
   const restoreFrom = vi
     .spyOn(Utils, "fromDeviceStream")
@@ -133,6 +130,11 @@ class FakeSerialPort {
     return Promise.resolve();
   }
 
+  end(fault: boolean) {
+    if (fault) this._readController.error(new Error("USB disconnected"));
+    else this._readController.close();
+  }
+
   pushIncoming(bytes: Uint8Array) {
     this._readController.enqueue(bytes);
   }
@@ -192,6 +194,32 @@ describe("TransportWebSerial (extras)", () => {
     navSerial?.restore();
     vi.restoreAllMocks();
   });
+
+  it.each([true, false])(
+    "delivers a single disconnect on stream termination (error=%s)",
+    async (fault) => {
+      const port = new FakeSerialPort();
+      const close = vi.spyOn(port, "close");
+      const transport = await TransportWebSerial.createFromPort(port as unknown as SerialPort);
+      const reader = transport.fromDevice.getReader();
+      port.end(fault);
+      const reasons = [];
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (
+          value.type === "status" &&
+          value.data.status === Types.DeviceStatusEnum.DeviceDisconnected
+        )
+          reasons.push(value.data.reason);
+      }
+      await transport.disconnect();
+      expect(reasons).toEqual([fault ? "read-error" : "serial-disconnected"]);
+      expect(port.readable.locked).toBe(false);
+      expect(port.writable.locked).toBe(false);
+      expect(close).toHaveBeenCalledOnce();
+    },
+  );
 
   it("emits DeviceDisconnected('serial-disconnected') on OS disconnect event", async () => {
     const fake = new FakeSerialPort();

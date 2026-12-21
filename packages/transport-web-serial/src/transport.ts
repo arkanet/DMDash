@@ -8,16 +8,10 @@ import { Types, Utils } from "@meshtastic/core";
  * to construct an instance.
  */
 export class TransportWebSerial implements Types.Transport {
-  private _toDevice: WritableStream<Uint8Array>;
-  private _fromDevice: ReadableStream<Types.DeviceOutput>;
-  private fromDeviceController?: ReadableStreamDefaultController<Types.DeviceOutput>;
-  private connection: SerialPort;
-  private pipePromise: Promise<void> | null = null;
-  private abortController: AbortController;
-  private portReadable: ReadableStream<Uint8Array>;
-
-  private lastStatus: Types.DeviceStatusEnum = Types.DeviceStatusEnum.DeviceDisconnected;
-  private closingByUser = false;
+  private _toDevice!: WritableStream<Uint8Array>;
+  private _fromDevice!: ReadableStream<Types.DeviceOutput>;
+  private closing?: Promise<void>;
+  private stop!: (reason: string) => Promise<void>;
 
   /**
    * Create a new TransportWebSerial instance using a serial port.
@@ -46,166 +40,102 @@ export class TransportWebSerial implements Types.Transport {
    * Constructs a transport around a given {@link SerialPort}.
    * @throws If the port lacks readable or writable streams.
    */
-  constructor(connection: SerialPort) {
-    if (!connection.readable || !connection.writable) {
-      throw new Error("Stream not accessible");
-    }
-
-    this.connection = connection;
-    this.portReadable = connection.readable;
-    this.abortController = new AbortController();
-    const abortController = this.abortController;
-
-    // Set up the pipe with abort signal for clean cancellation
-    const toDeviceTransform = Utils.toDeviceStream();
-    this.pipePromise = toDeviceTransform.readable
-      .pipeTo(connection.writable, { signal: this.abortController.signal })
-      .catch((err) => {
-        // Ignore expected rejection when we cancel it via the AbortController.
-        if (abortController.signal.aborted) {
-          return;
-        }
-        console.error("Error piping data to serial port:", err);
-        this.connection.close().catch(() => {});
-        this.emitStatus(Types.DeviceStatusEnum.DeviceDisconnected, "write-error");
-      });
-
-    this._toDevice = toDeviceTransform.writable;
-
-    // Wrap + capture controller to inject status packets
-    this._fromDevice = new ReadableStream<Types.DeviceOutput>({
-      start: async (ctrl) => {
-        this.fromDeviceController = ctrl;
-
-        this.emitStatus(Types.DeviceStatusEnum.DeviceConnecting);
-
-        const transformed = this.portReadable.pipeThrough(Utils.fromDeviceStream());
-        const reader = transformed.getReader();
-
-        const onOsDisconnect = (ev: Event) => {
-          const { port } = ev as unknown as { port?: SerialPort };
-          if (port && port === this.connection) {
-            this.emitStatus(Types.DeviceStatusEnum.DeviceDisconnected, "serial-disconnected");
-          }
-        };
-        navigator.serial.addEventListener("disconnect", onOsDisconnect);
-
-        this.emitStatus(Types.DeviceStatusEnum.DeviceConnected);
-
-        try {
-          while (true) {
-            const { value, done } = await reader.read();
-            if (done) {
-              break;
-            }
-            ctrl.enqueue(value);
-          }
-          ctrl.close();
-        } catch (error) {
-          if (!this.closingByUser) {
-            this.emitStatus(Types.DeviceStatusEnum.DeviceDisconnected, "read-error");
-          }
-          ctrl.error(error instanceof Error ? error : new Error(String(error)));
-          try {
-            await transformed.cancel();
-          } catch {}
-        } finally {
-          reader.releaseLock();
-          navigator.serial.removeEventListener("disconnect", onOsDisconnect);
-        }
-      },
-    });
+  constructor(private readonly connection: SerialPort) {
+    this.start();
   }
 
-  /** Writable stream of bytes to the device. */
+  private start() {
+    const port = this.connection;
+    if (!port.readable || !port.writable || port.readable.locked || port.writable.locked) {
+      throw new Error("Serial streams unavailable or busy");
+    }
+    const controller = new AbortController();
+    const { signal } = controller;
+    const outgoing = Utils.toDeviceStream();
+    const incoming = Utils.fromDeviceStream();
+    this._toDevice = outgoing.writable;
+    let output!: ReadableStreamDefaultController<Types.DeviceOutput>;
+    this._fromDevice = new ReadableStream({
+      start(ctrl) {
+        output = ctrl;
+      },
+      cancel: () => this.disconnect(),
+    });
+    const emit = (status: Types.DeviceStatusEnum, reason?: string) =>
+      output.enqueue({ type: "status", data: { status, reason } });
+    emit(Types.DeviceStatusEnum.DeviceConnecting);
+
+    const drop = (reason: string) => {
+      if (!signal.aborted) void this.stop(reason);
+    };
+    const onDisconnect = (event: Event) => {
+      const target = (event as Event & { port?: SerialPort }).port ?? event.target;
+      if (target === port) drop("serial-disconnected");
+    };
+    navigator.serial.addEventListener("disconnect", onDisconnect);
+
+    // Keep both port pipes so close() runs only after their locks are released.
+    const writes = outgoing.readable
+      .pipeTo(port.writable, { signal })
+      .catch(() => drop("write-error"));
+    const reads = port.readable
+      .pipeTo(incoming.writable, { signal })
+      .catch(() => drop("read-error"));
+    const packets = incoming.readable
+      .pipeTo(
+        new WritableStream<Types.DeviceOutput>({
+          write(packet) {
+            if (!signal.aborted) output.enqueue(packet);
+          },
+        }),
+        { signal },
+      )
+      .then(
+        () => drop("serial-disconnected"),
+        () => drop("read-error"),
+      );
+
+    this.stop = (reason) => {
+      if (this.closing) return this.closing;
+      navigator.serial.removeEventListener("disconnect", onDisconnect);
+      this.closing = Promise.allSettled([reads, writes, packets]).then(async () => {
+        try {
+          await port.close();
+        } catch {
+          // A USB reset may already have removed the port.
+        }
+      });
+      controller.abort();
+      // Closing, rather than erroring, preserves the queued disconnect status
+      // for MeshDevice even when the OS event and the stream error race.
+      try {
+        emit(Types.DeviceStatusEnum.DeviceDisconnected, reason);
+        output.close();
+      } catch {
+        // The downstream reader already cancelled.
+      }
+      return this.closing;
+    };
+    emit(Types.DeviceStatusEnum.DeviceConnected);
+  }
+
   public get toDevice(): WritableStream<Uint8Array> {
     return this._toDevice;
   }
 
-  /** Readable stream of {@link Types.DeviceOutput} from the device. */
   public get fromDevice(): ReadableStream<Types.DeviceOutput> {
     return this._fromDevice;
   }
 
-  private emitStatus(next: Types.DeviceStatusEnum, reason?: string): void {
-    if (next === this.lastStatus) {
-      return;
-    }
-    this.lastStatus = next;
-    this.fromDeviceController?.enqueue({
-      type: "status",
-      data: { status: next, reason },
-    });
+  public disconnect(): Promise<void> {
+    return this.stop("user");
   }
 
-  /**
-   * Closes the serial port and emits `DeviceDisconnected("user")`.
-   */
-  public async disconnect(): Promise<void> {
-    try {
-      this.closingByUser = true;
-
-      // Stop outbound piping
-      this.abortController.abort();
-      if (this.pipePromise) {
-        await this.pipePromise;
-      }
-
-      // Cancel any remaining streams
-      if (this._fromDevice?.locked) {
-        try {
-          await this._fromDevice.cancel();
-        } catch {
-          // Stream cancellation might fail if already cancelled
-        }
-      }
-
-      await this.connection.close();
-    } catch (error) {
-      // If we can't close cleanly, let the browser handle cleanup
-      console.warn("Could not cleanly disconnect serial port:", error);
-    } finally {
-      this.emitStatus(Types.DeviceStatusEnum.DeviceDisconnected, "user");
-      this.closingByUser = false;
-    }
-  }
-
-  /**
-   * Reconnects the transport by creating a new AbortController and re-establishing
-   * the pipe connection. Only call this after disconnect() or if the connection failed.
-   */
+  /** Rebuild both streams after the caller reopens the port. */
   public async reconnect() {
-    this.emitStatus(Types.DeviceStatusEnum.DeviceConnecting, "reconnect");
-
-    try {
-      if (!this.connection.readable || !this.connection.writable) {
-        throw new Error("Stream not accessible");
-      }
-      this.portReadable = this.connection.readable;
-
-      // Create a new AbortController for the new connection
-      this.abortController = new AbortController();
-      const abortController = this.abortController;
-
-      // Re-establish the pipe connection
-      const toDeviceTransform = Utils.toDeviceStream();
-      this.pipePromise = toDeviceTransform.readable
-        .pipeTo(this.connection.writable, {
-          signal: this.abortController.signal,
-        })
-        .catch((error) => {
-          if (abortController.signal.aborted) {
-            return;
-          }
-          console.error("Error piping data to serial port (reconnect):", error);
-          this.emitStatus(Types.DeviceStatusEnum.DeviceDisconnected, "write-error");
-        });
-
-      this.emitStatus(Types.DeviceStatusEnum.DeviceConnected, "reconnected");
-    } catch (error) {
-      // Couldn’t re-pipe
-      this.emitStatus(Types.DeviceStatusEnum.DeviceDisconnected, "reconnect-failed");
-      throw error;
-    }
+    if (!this.closing) return;
+    await this.closing;
+    this.closing = undefined;
+    this.start();
   }
 }
