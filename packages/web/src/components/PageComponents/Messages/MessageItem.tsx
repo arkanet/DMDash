@@ -1,3 +1,4 @@
+import { messageTimestamp } from "@core/utils/messageTime";
 import { MessageActionsMenu } from "@components/PageComponents/Messages/MessageActionsMenu.tsx";
 import {
   splitMessageMentions,
@@ -429,7 +430,10 @@ export const MessageItem = ({
     return parts;
   }, []);
 
-  const messageDate = useMemo(() => (message.date ? new Date(message.date) : null), [message.date]);
+  const messageDate = useMemo(() => {
+    const ms = messageTimestamp(message.date);
+    return ms ? new Date(ms) : null;
+  }, [message.date]);
   const locale = i18n.language;
 
   const formattedIndicatorTime = useMemo(

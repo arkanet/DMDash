@@ -1,3 +1,4 @@
+import { messageTimestamp } from "@core/utils/messageTime";
 import { MessageState, MessageType } from "@core/stores";
 import type { Message } from "@core/stores/messageStore/types.ts";
 import type { Types } from "@meshtastic/core";
@@ -36,19 +37,7 @@ class PacketToMessageDTO {
     this.savedBytes = data.savedBytes;
     this.savedAirtimeMs = data.savedAirtimeMs;
 
-    let dateTimestamp = Date.now();
-    if (data.rxTime instanceof Date) {
-      const timeValue = data.rxTime.getTime();
-
-      if (!Number.isNaN(timeValue)) {
-        dateTimestamp = timeValue;
-      }
-    } else if (data.rxTime != null) {
-      console.warn(
-        `Received rxTime in PacketToMessageDTO was not a Date object as expected (type: ${typeof data.rxTime}, value: ${data.rxTime}). Using current time as fallback.`,
-      );
-    }
-    this.date = dateTimestamp;
+    this.date = messageTimestamp(data.rxTime) ?? Date.now();
   }
 
   toMessage(): Message {

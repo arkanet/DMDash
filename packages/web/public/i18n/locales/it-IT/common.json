@@ -84,8 +84,9 @@
     "day": {
       "one": "Day",
       "plural": "Days",
-      "today": "Today",
-      "yesterday": "Yesterday"
+      "today": "Oggi",
+      "yesterday": "Ieri",
+      "unknown": "Data non disponibile"
     },
     "month": {
       "one": "Month",
