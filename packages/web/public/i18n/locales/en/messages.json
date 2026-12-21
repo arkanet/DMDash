@@ -12,6 +12,7 @@
   },
   "sendMessage": {
     "placeholder": "Enter your message here...",
+    "shortcuts": "Enter to send, Shift+Enter for a new line",
     "sendButton": "Send",
     "compress": "Compress"
   },

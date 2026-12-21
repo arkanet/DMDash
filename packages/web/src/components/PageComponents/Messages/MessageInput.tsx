@@ -499,10 +499,16 @@ export const MessageInput = forwardRef(
       }
     };
 
-    // More reliable keydown handler: open mentions when '@' is typed (covers layouts
-    // where key events may fire before value updates). We schedule a tick so the
-    // input value reflects the newly typed character.
     const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+      if (e.key === "Enter" && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
+        // Enter may be confirming an IME candidate, including on WebKit.
+        if (e.defaultPrevented || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229)
+          return;
+        e.preventDefault();
+        if (!e.repeat) e.currentTarget.form?.requestSubmit();
+        return;
+      }
+
       if (e.key === "@") {
         // Wait next frame so input value & caret are updated
         requestAnimationFrame(() => {
@@ -589,10 +595,15 @@ export const MessageInput = forwardRef(
               <label className="sr-only" htmlFor={inputId}>
                 {t("sendMessage.placeholder")}
               </label>
+              <span className="sr-only" id={`${inputId}-shortcuts`}>
+                {t("sendMessage.shortcuts")}
+              </span>
               <textarea
                 id={inputId}
                 minLength={1}
                 name="messageInput"
+                enterKeyHint="send"
+                aria-describedby={`${inputId}-shortcuts`}
                 placeholder={t("sendMessage.placeholder")}
                 autoComplete="off"
                 value={localDraft}
@@ -770,6 +781,9 @@ export const MessageInput = forwardRef(
 
             <Button
               type="submit"
+              aria-label={t("sendMessage.sendButton")}
+              aria-keyshortcuts="Enter"
+              title={t("sendMessage.shortcuts")}
               variant="default"
               className="max-md:size-12 max-md:shrink-0 max-md:rounded-full max-md:bg-[#c82124] max-md:p-0 max-md:text-black max-md:hover:bg-[#d5282b] dark:max-md:bg-[#c82124] dark:max-md:text-black dark:max-md:hover:bg-[#d5282b]"
             >

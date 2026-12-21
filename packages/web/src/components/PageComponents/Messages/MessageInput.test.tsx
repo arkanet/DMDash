@@ -1,5 +1,6 @@
 import type { Types } from "@meshtastic/core";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MessageInput, type MessageInputProps } from "./MessageInput.tsx";
 
@@ -149,6 +150,41 @@ describe("MessageInput", () => {
       expect(mockClearDraft).toHaveBeenCalledTimes(1);
       expect(mockClearDraft).toHaveBeenCalledWith(defaultProps.to);
     });
+  });
+
+  it.each(["broadcast", 123] as const)(
+    "keeps Shift+Enter in the draft and sends once on Enter to %s",
+    async (to) => {
+      const user = userEvent.setup();
+      renderComponent({ to });
+      const input = screen.getByTestId("message-input-field");
+      await user.type(input, "PrimaSeconda");
+      (input as HTMLTextAreaElement).setSelectionRange(5, 5);
+      await user.keyboard("{Shift>}{Enter}{/Shift}");
+      expect(input).toHaveValue("Prima\nSeconda");
+      expect(mockSetDraft).toHaveBeenLastCalledWith(to, "Prima\nSeconda");
+      expect(mockOnSend).not.toHaveBeenCalled();
+
+      await user.keyboard("{Enter}");
+      expect(mockOnSend).toHaveBeenCalledTimes(1);
+      expect(mockOnSend).toHaveBeenCalledWith("Prima\nSeconda");
+      expect(mockClearDraft).toHaveBeenCalledWith(to);
+      expect(input).toHaveValue("");
+      expect(input).toHaveFocus();
+    },
+  );
+
+  it("does not submit on IME confirmation, key repeat or an empty draft", () => {
+    renderComponent();
+    const input = screen.getByTestId("message-input-field");
+    expect(fireEvent.keyDown(input, { key: "Enter" })).toBe(false);
+    fireEvent.change(input, { target: { value: "draft" } });
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    fireEvent.keyDown(input, { key: "Enter", keyCode: 229 });
+    expect(fireEvent.keyDown(input, { key: "Enter", repeat: true })).toBe(false);
+    expect(mockOnSend).not.toHaveBeenCalled();
+    expect(mockClearDraft).not.toHaveBeenCalled();
+    expect(input).toHaveValue("draft");
   });
 
   it("should trim whitespace before calling onSend", async () => {
