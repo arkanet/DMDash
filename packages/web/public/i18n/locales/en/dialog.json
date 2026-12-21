@@ -247,7 +247,7 @@
     "sending": "Sending command to the radio…",
     "sent": "Command sent. Check the radio settings after it restarts.",
     "uncertain": "Delivery unconfirmed. Check the radio before proceeding. Do not repeat the reset.",
-    "nrfWarning": "On nRF52 radios including the Heltec T096, automatic restart may stall. If the radio is still frozen after 60 seconds, restart it manually once. Do not repeat the reset.",
+    "nrfWarning": "On nRF52 radios, automatic restart may stall. If the radio is still frozen after 60 seconds, restart it manually once. Do not repeat the reset.",
     "timeoutTitle": "Radio restart unconfirmed",
     "timeoutBody": "DarkMeshWEB received no new configuration within 60 seconds. The reset may already have taken effect. If the radio is still frozen, restart it manually once. Reconnect and check its settings. Do not repeat the reset.",
     "pairing": "A full reset clears Bluetooth pairings. If the radio has already restarted, you may just need to pair again."

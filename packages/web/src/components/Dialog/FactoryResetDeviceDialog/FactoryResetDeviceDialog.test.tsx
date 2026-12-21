@@ -80,7 +80,7 @@ describe("FactoryResetDeviceDialog", () => {
   it.each([127, 36])("warns before resetting 2.7.26 on nRF model %i", (hwModel) => {
     device.metadata.set(0, { hwModel, firmwareVersion: "2.7.26.2871161" });
     render(<FactoryResetDeviceDialog open onOpenChange={mockOnOpenChange} />);
-    expect(screen.getByText(/Heltec T096/)).toBeTruthy();
+    expect(screen.getByText(/nRF52/).textContent).not.toMatch(/Heltec|T096/i);
     expect(mockFactoryResetDevice).not.toHaveBeenCalled();
   });
 

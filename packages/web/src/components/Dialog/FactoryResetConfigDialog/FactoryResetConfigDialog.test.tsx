@@ -73,6 +73,12 @@ describe("FactoryResetConfigDialog", () => {
     expect(mockFactoryReset).toHaveBeenCalledTimes(1);
   });
 
+  it("shows a model-neutral nRF52 warning on affected firmware", () => {
+    device.metadata.set(0, { hwModel: 127, firmwareVersion: "2.7.26.2871161" });
+    render(<FactoryResetConfigDialog open onOpenChange={mockOnOpenChange} />);
+    expect(screen.getByText(/nRF52/).textContent).not.toMatch(/Heltec|T096/i);
+  });
+
   it("explains why managed devices cannot be reset locally", () => {
     device.config.security.isManaged = true;
     render(<FactoryResetConfigDialog open onOpenChange={mockOnOpenChange} />);
@@ -84,7 +90,7 @@ describe("FactoryResetConfigDialog", () => {
   it("calls onOpenChange(false) and does not call factoryResetConfig when cancel is clicked", async () => {
     render(<FactoryResetConfigDialog open onOpenChange={mockOnOpenChange} />);
 
-    expect(screen.queryByText(/Heltec T096/)).toBeNull();
+    expect(screen.queryByText(/nRF52/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
 
     await waitFor(() => {

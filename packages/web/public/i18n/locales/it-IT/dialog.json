@@ -247,7 +247,7 @@
     "sending": "Invio del comando alla radio…",
     "sent": "Comando inviato. Dopo il riavvio verifica le impostazioni sulla radio.",
     "uncertain": "Invio non confermato. Controlla la radio prima di procedere. Non ripetere il reset.",
-    "nrfWarning": "Su nRF52, incluso Heltec T096, il riavvio automatico può bloccarsi. Se dopo 60 secondi il nodo è ancora fermo, riavvialo manualmente una sola volta. Non ripetere il reset.",
+    "nrfWarning": "Su nRF52, il riavvio automatico può bloccarsi. Se dopo 60 secondi il nodo è ancora fermo, riavvialo manualmente una sola volta. Non ripetere il reset.",
     "timeoutTitle": "Riavvio del nodo non confermato",
     "timeoutBody": "Dopo 60 secondi DarkMeshWEB non ha ricevuto una nuova configurazione. Il reset potrebbe essere già applicato. Se il nodo è ancora bloccato, riavvialo manualmente una sola volta. Ricollegati e controlla le impostazioni. Non ripetere il reset.",
     "pairing": "Il reset completo cancella gli abbinamenti Bluetooth. Se il nodo è già ripartito, potrebbe bastare un nuovo abbinamento BLE."
