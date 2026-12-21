@@ -253,7 +253,7 @@ function beginBleWindow(id: ConnectionId, until: number, retryAt = 0, record?: R
       if (!conn || userDisconnects.has(id)) return;
       removeBluetoothDisconnectListener(id);
       stopConnectionTasks(id);
-      staleBluetooth.add(id);
+      if (conn.type === "bluetooth" && conn.transport !== "native") staleBluetooth.add(id);
       transports.delete(id);
       const device = conn.meshDeviceId ? state.getDevice(conn.meshDeviceId) : undefined;
       device?.setStatus(Types.DeviceStatusEnum.DeviceDisconnected);
@@ -685,7 +685,7 @@ export function useConnections() {
         .find((c) => c.id === id);
       if (saved?.type === "serial" && saved.expectedReconnectUntil)
         beginSerialWindow(id, saved.expectedReconnectUntil);
-      if (saved?.type === "bluetooth" && saved.transport !== "native") {
+      if (saved?.type === "bluetooth") {
         beginBleWindow(
           id,
           saved.expectedReconnectUntil ?? Date.now() + CONNECTION_RECONNECT_TIMEOUT_MS,
@@ -826,10 +826,11 @@ export function useConnections() {
       const messageStore = addMessageStore(deviceId);
       const discovery = btDevice ? bleWindows.get(id)?.record : undefined;
       const serialRecovery = serialPort ? serialWindows.get(id) : undefined;
-      const serialDiscovery = serialRecovery && useScan.getState().waiting?.id === id;
+      const nativeBle = conn?.type === "bluetooth" && !btDevice;
+      const localDiscovery = (serialRecovery || nativeBle) && useScan.getState().waiting?.id === id;
       const meshDevice = new MeshDevice(
         transport,
-        discovery || serialDiscovery ? ONLY_CONFIG : deviceId,
+        discovery || localDiscovery ? ONLY_CONFIG : deviceId,
       );
       const getCurrentRuntimeState = () => {
         const state = useDeviceStore.getState();
@@ -1005,12 +1006,12 @@ export function useConnections() {
             if (retry) scheduleConnectionReconnect(id);
             else resetConnectionReconnect(id);
           },
-          discovery || serialRecovery
+          discovery || serialRecovery || localDiscovery
             ? DISCOVERY_CONFIG_IDLE_MS
             : Math.min(BLE_CONFIG_IDLE_MS, Math.max(0, configDeadline - Date.now())),
         );
       };
-      const monitorConfig = btDevice || serialPort;
+      const monitorConfig = btDevice || serialPort || nativeBle;
       if (monitorConfig) armConfigTimer();
       // Mesh traffic and heartbeats do not prove configuration progress.
       let firstFrame = true;
@@ -1039,9 +1040,8 @@ export function useConnections() {
           // Duplicate completion events cannot cancel the next reboot window.
           configFinished = true;
           if (
-            serialRecovery &&
-            ((serialRecovery.node && serialNode !== serialRecovery.node) ||
-              (serialDiscovery && !hasRadioSnapshot(meshDevice)))
+            (serialRecovery?.node && serialNode !== serialRecovery.node) ||
+            (localDiscovery && !hasRadioSnapshot(meshDevice))
           ) {
             handleRuntimeDisconnect();
             return;
@@ -1094,7 +1094,7 @@ export function useConnections() {
             serialPort,
             transport.disconnect().catch(() => {}),
           );
-        if (btDevice) void Promise.resolve(transport.disconnect()).catch(() => {});
+        if (btDevice || nativeBle) void Promise.resolve(transport.disconnect()).catch(() => {});
         clearTimeout(configTimer);
         stopProgress?.();
         unsubConfigComplete();
@@ -1223,6 +1223,7 @@ export function useConnections() {
           });
       }
       const serialWindow = serialWindows.get(id);
+      const bleWindow = bleWindows.get(id);
       const nextStatus: ConnectionStatus =
         opts?.reconnect || opts?.background || conn.status === "error"
           ? "reconnecting"
@@ -1299,6 +1300,10 @@ export function useConnections() {
               transport = await TransportNativeBle.createFromDeviceId(nativeDeviceId);
             }
 
+            if (userDisconnects.has(id) || bleWindow !== bleWindows.get(id)) {
+              await transport.disconnect();
+              return false;
+            }
             setupMeshDevice(id, transport, undefined, undefined, opts?.background);
             clearConnectionReconnect(id);
             return true;
@@ -1392,6 +1397,9 @@ export function useConnections() {
       } catch (err: unknown) {
         if (
           userDisconnects.has(id) ||
+          (conn.type === "bluetooth" &&
+            conn.transport === "native" &&
+            bleWindow !== bleWindows.get(id)) ||
           (conn.type === "serial" && serialWindow !== serialWindows.get(id))
         )
           return false;
@@ -1409,7 +1417,16 @@ export function useConnections() {
               ? "open-timeout"
               : "open-failed",
         );
-        if (outOfRange || String(err).includes("Bluetooth connection timeout"))
+        // Chrome may report a stale GATT instance as a generic NetworkError.
+        // Look up the same authorized ID again on the next background attempt.
+        if (
+          outOfRange ||
+          String(err).includes("Bluetooth connection timeout") ||
+          (opts?.background &&
+            conn.type === "bluetooth" &&
+            conn.transport !== "native" &&
+            !recovery?.record)
+        )
           staleBluetooth.add(id);
         const isExpectedReconnect = isExpectedReconnectActive(conn);
         const message =
