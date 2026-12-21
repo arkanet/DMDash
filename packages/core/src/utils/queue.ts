@@ -143,6 +143,10 @@ export class Queue {
         const item = this.queue.filter((p) => !p.sent)[0];
         if (item) {
           await new Promise((resolve) => setTimeout(resolve, 200));
+          // A disconnect may have cleared the queue during the pacing delay.
+          if (!this.queue.includes(item)) {
+            throw new Error("Packet removed before write");
+          }
           try {
             await writer.write(item.data);
             item.sent = true;

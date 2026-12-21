@@ -10,11 +10,8 @@ import {
   type ValidConfigType,
   type ValidModuleConfigType,
   useDevice,
-  useDeviceStore,
-  useMessageStore,
   useMessages,
   useNodeDB,
-  useNodeDBStore,
 } from "@core/stores";
 import { cn } from "@core/utils/cn.ts";
 import {
@@ -87,7 +84,12 @@ type LocalDeviceTab =
   | "display"
   | "bluetooth";
 type LocalConfigPanelTab = LocalRadioTab | LocalDeviceTab | ValidModuleConfigType;
-type LocalDeviceAction = "reboot" | "hibernate" | "factoryResetDevice" | "nodeDbReset";
+type LocalDeviceAction =
+  | "reboot"
+  | "hibernate"
+  | "factoryResetConfig"
+  | "factoryResetDevice"
+  | "nodeDbReset";
 type LocalConfigPanelItem = {
   key: string;
   section: LocalConfigSection;
@@ -435,18 +437,23 @@ const ConfigPage = () => {
   const localNode = nodeDB.getMyNode();
   const localPanelTitle =
     localNode?.user?.longName ?? localNode?.user?.shortName ?? t("navigation.deviceConfig");
-  const getLocalDeviceActionLabel = useCallback((action: LocalDeviceAction) => {
-    switch (action) {
-      case "reboot":
-        return "Riavvio";
-      case "hibernate":
-        return "Hibernate Device";
-      case "factoryResetDevice":
-        return "Factory Settings";
-      case "nodeDbReset":
-        return "NodeDB Reset";
-    }
-  }, []);
+  const getLocalDeviceActionLabel = useCallback(
+    (action: LocalDeviceAction) => {
+      switch (action) {
+        case "reboot":
+          return "Riavvio";
+        case "hibernate":
+          return "Hibernate Device";
+        case "factoryResetConfig":
+          return t("dialog:factoryResetConfig.title");
+        case "factoryResetDevice":
+          return t("dialog:factoryResetDevice.title");
+        case "nodeDbReset":
+          return "NodeDB Reset";
+      }
+    },
+    [t],
+  );
   const localOperationItems = useMemo<LocalConfigPanelOperationItem[]>(
     () => [
       {
@@ -458,6 +465,11 @@ const ConfigPage = () => {
         action: "hibernate",
         label: getLocalDeviceActionLabel("hibernate"),
         icon: PowerIcon,
+      },
+      {
+        action: "factoryResetConfig",
+        label: getLocalDeviceActionLabel("factoryResetConfig"),
+        icon: RefreshCwIcon,
       },
       {
         action: "factoryResetDevice",
@@ -495,6 +507,12 @@ const ConfigPage = () => {
 
   const handleLocalDeviceAction = useCallback(
     async (action: LocalDeviceAction) => {
+      if (action === "factoryResetConfig" || action === "factoryResetDevice") {
+        if (!isRemote) {
+          setDialogOpen(action, true);
+        }
+        return;
+      }
       const label = getLocalDeviceActionLabel(action);
       const confirmed =
         typeof window === "undefined" ||
@@ -534,15 +552,6 @@ const ConfigPage = () => {
           case "hibernate":
             await device.connection.shutdown(LOCAL_NODE_ACTION_DELAY_SECONDS);
             break;
-          case "factoryResetDevice":
-            void device.connection.factoryResetDevice().catch((error) => {
-              console.error("Failed to factory reset device:", error);
-            });
-            useDeviceStore.getState().removeDevice(device.id);
-            useMessageStore.getState().removeMessageStore(device.id);
-            useNodeDBStore.getState().removeNodeDB(device.id);
-            window.location.href = "/";
-            return;
           case "nodeDbReset":
             await device.connection.resetNodes();
             messages.deleteAllMessages();
@@ -569,7 +578,8 @@ const ConfigPage = () => {
     [
       device.connection,
       device.connectionId,
-      device.id,
+      setDialogOpen,
+      isRemote,
       getLocalDeviceActionLabel,
       messages,
       nodeDB,

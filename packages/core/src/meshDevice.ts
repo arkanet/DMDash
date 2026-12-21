@@ -811,43 +811,36 @@ export class MeshDevice {
     );
   }
 
-  /**
-   * Factory resets the current device
-   */
-  public async factoryResetDevice(): Promise<number> {
-    this.log.debug(Emitter[Emitter.FactoryReset], "♻️ Factory resetting device");
-
-    const factoryReset = create(Protobuf.Admin.AdminMessageSchema, {
-      payloadVariant: {
-        case: "factoryResetDevice",
-        value: 1,
-      },
-    });
-
-    return await this.sendPacket(
-      toBinary(Protobuf.Admin.AdminMessageSchema, factoryReset),
-      Protobuf.Portnums.PortNum.ADMIN_APP,
-      "self",
-    );
+  public factoryResetDevice(): Promise<number> {
+    return this.sendLocalReset("factoryResetDevice");
   }
 
-  /**
-   * Factory resets the current config
-   */
-  public async factoryResetConfig(): Promise<number> {
-    this.log.debug(Emitter[Emitter.FactoryReset], "♻️ Factory resetting config");
+  public factoryResetConfig(): Promise<number> {
+    return this.sendLocalReset("factoryResetConfig");
+  }
 
-    const factoryReset = create(Protobuf.Admin.AdminMessageSchema, {
-      payloadVariant: {
-        case: "factoryResetConfig",
-        value: 1,
-      },
+  private async sendLocalReset(kind: "factoryResetDevice" | "factoryResetConfig"): Promise<number> {
+    if (!this.myNodeInfo.myNodeNum || this.myNodeInfo.myNodeNum === Constants.broadcastNum) {
+      throw new Error("Missing local node for factory reset");
+    }
+    // Never leave a destructive request queued behind a stalled writer.
+    if (this.transport.toDevice.locked || this.queue.getState().some((item) => !item.sent)) {
+      throw new Error("Radio output busy");
+    }
+    this.log.debug(Emitter[Emitter.FactoryReset], kind);
+    const reset = create(Protobuf.Admin.AdminMessageSchema, {
+      payloadVariant: { case: kind, value: 1 },
     });
 
-    return await this.sendPacket(
-      toBinary(Protobuf.Admin.AdminMessageSchema, factoryReset),
+    // DarkMesh 2.7.26 disables Bluetooth before resetting. Await the local
+    // write only. Neither an ACK nor a disconnect proves the reset completed.
+    return this.sendPacket(
+      toBinary(Protobuf.Admin.AdminMessageSchema, reset),
       Protobuf.Portnums.PortNum.ADMIN_APP,
       "self",
+      ChannelNumber.Primary,
+      false,
+      false,
     );
   }
 

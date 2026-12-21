@@ -233,14 +233,19 @@
   },
   "factoryResetDevice": {
     "title": "Factory Reset Device",
-    "description": "This will factory reset the connected device, erasing all configurations and data on the device as well as all nodes and messages saved in the client. This cannot be undone. Are you sure you want to continue?",
     "confirm": "Factory Reset Device",
-    "failedTitle": "There was an error performing the factory reset. Please try again."
+    "description": "On DarkMesh 2.7.26 this clears settings, module configuration, channels, the node database, messages stored on the radio, the private key and Bluetooth pairings. Back up first. The radio disconnects and restarts with the same firmware. You may need to pair again. Chat history in this browser is kept."
   },
   "factoryResetConfig": {
     "title": "Factory Reset Config",
-    "description": "This will factory reset the configuration on the connected device, erasing all configurations on the device. This cannot be undone. Are you sure you want to continue?",
     "confirm": "Factory Reset Config",
-    "failedTitle": "There was an error performing the factory reset. Please try again."
+    "description": "On DarkMesh 2.7.26 this keeps the private key and Bluetooth pairings. It restores default settings, module configuration and channels, and clears the node database and messages stored on the radio. Back up first. The radio disconnects and restarts. Chat history in this browser is kept."
+  },
+  "factoryReset": {
+    "managed": "Managed mode blocks local reset commands over USB and Bluetooth.",
+    "unavailable": "Connection changed or radio not ready. Check the connected node and reopen this dialog.",
+    "sending": "Sending command to the radio…",
+    "sent": "Command sent. Check the radio settings after it restarts.",
+    "uncertain": "Delivery unconfirmed. Check the radio before repeating the reset."
   }
 }

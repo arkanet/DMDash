@@ -508,3 +508,78 @@ describe("MeshDevice message sending", () => {
     });
   });
 });
+
+describe("local factory reset", () => {
+  function radio(write: (bytes: Uint8Array) => void | Promise<void>, myNodeNum = 111) {
+    const device = new MeshDevice({
+      toDevice: new WritableStream<Uint8Array>({ write }),
+      fromDevice: new ReadableStream({ start: (controller) => controller.close() }),
+      disconnect: () => Promise.resolve(),
+    });
+    device.events.onMyNodeInfo.dispatch(create(Protobuf.Mesh.MyNodeInfoSchema, { myNodeNum }));
+    return device;
+  }
+
+  it.each([
+    ["factoryResetDevice", [0xf0, 0x05, 1]],
+    ["factoryResetConfig", [0x98, 0x06, 1]],
+  ] as const)("writes %s once to self and finishes without a radio ACK", async (kind, bytes) => {
+    const writes: Uint8Array[] = [];
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const device = radio((chunk) => {
+      writes.push(chunk);
+      return pending;
+    });
+    let sent = false;
+    const dispatch = device[kind]().then((id) => {
+      sent = true;
+      return id;
+    });
+    await waitForWrite(writes);
+    expect(sent).toBe(false);
+    await expect(device[kind]()).rejects.toThrow("busy");
+    release();
+    const id = await dispatch;
+    expect(writes).toHaveLength(1);
+    const frame = fromBinary(Protobuf.Mesh.ToRadioSchema, writes[0]!).payloadVariant;
+    if (frame.case !== "packet") throw new Error("Missing packet");
+    expect(frame.value).toMatchObject({ id, to: 111, wantAck: false });
+    const payload = frame.value.payloadVariant;
+    if (payload.case !== "decoded") throw new Error("Missing admin data");
+    expect(payload.value.portnum).toBe(Protobuf.Portnums.PortNum.ADMIN_APP);
+    expect(payload.value.wantResponse).toBe(false);
+    expect(Array.from(payload.value.payload)).toEqual(bytes);
+  });
+
+  it("does not write a reset after the connection was retired", async () => {
+    const writes: Uint8Array[] = [];
+    const device = radio((chunk) => {
+      writes.push(chunk);
+    });
+    const dispatch = device.factoryResetDevice();
+    device.complete();
+    await expect(dispatch).rejects.toThrow("removed");
+    expect(writes).toHaveLength(0);
+  });
+
+  it("rejects a failed write without replaying it", async () => {
+    let count = 0;
+    const device = radio(() => {
+      count++;
+      throw new Error("disconnected");
+    });
+    await expect(device.factoryResetConfig()).rejects.toThrow("disconnected");
+    expect(count).toBe(1);
+    expect(device.queue.getState()).toHaveLength(0);
+  });
+
+  it("requires a known local node", async () => {
+    const device = radio(() => {
+      throw new Error("Unexpected write");
+    }, 0);
+    await expect(device.factoryResetDevice()).rejects.toThrow("Missing local node");
+  });
+});

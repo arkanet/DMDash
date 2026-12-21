@@ -44,8 +44,8 @@
       "scheduleReboot": "Reboot Device",
       "resetNodeDb": "Resetta DB dei Nodi",
       "dfuMode": "Entra In Modalità DFU",
-      "factoryResetDevice": "Factory reset dispositivo",
-      "factoryResetConfig": "Factory reset impostazioni",
+      "factoryResetDevice": "Reset completo del nodo",
+      "factoryResetConfig": "Ripristino impostazioni",
       "disconnect": "Disconnetti"
     }
   },

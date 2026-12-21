@@ -232,15 +232,20 @@
     "failedTitle": "There was an error clearing local storage. Please try again."
   },
   "factoryResetDevice": {
-    "title": "Factory reset dispositivo",
-    "description": "This will factory reset the connected device, erasing all configurations and data on the device as well as all nodes and messages saved in the client. This cannot be undone. Are you sure you want to continue?",
-    "confirm": "Factory reset dispositivo",
-    "failedTitle": "There was an error performing the factory reset. Please try again."
+    "title": "Reset completo del nodo",
+    "confirm": "Azzera il nodo",
+    "description": "Con DarkMesh 2.7.26 il nodo perde impostazioni, configurazione dei moduli, canali, elenco dei nodi, messaggi salvati sulla radio, chiave privata e abbinamenti Bluetooth. Salva prima un backup. Il nodo si scollega e si riavvia con lo stesso firmware. Potrebbe essere necessario ripetere l’abbinamento BLE. La cronologia della chat nel browser viene conservata."
   },
   "factoryResetConfig": {
-    "title": "Factory reset impostazioni",
-    "description": "This will factory reset the configuration on the connected device, erasing all configurations on the device. This cannot be undone. Are you sure you want to continue?",
-    "confirm": "Factory reset impostazioni",
-    "failedTitle": "There was an error performing the factory reset. Please try again."
+    "title": "Ripristino impostazioni",
+    "confirm": "Ripristina impostazioni",
+    "description": "Con DarkMesh 2.7.26 il nodo conserva la chiave privata e gli abbinamenti Bluetooth. Tornano ai valori di fabbrica le impostazioni, la configurazione dei moduli e i canali. Si cancellano anche l’elenco dei nodi e i messaggi salvati sulla radio. Salva prima un backup. Il nodo si scollega e si riavvia. La cronologia della chat nel browser viene conservata."
+  },
+  "factoryReset": {
+    "managed": "La modalità gestita blocca i comandi di reset locali via USB e Bluetooth.",
+    "unavailable": "Connessione cambiata o nodo non pronto. Verifica il nodo connesso e riapri la finestra.",
+    "sending": "Invio del comando alla radio…",
+    "sent": "Comando inviato. Dopo il riavvio verifica le impostazioni sulla radio.",
+    "uncertain": "Invio non confermato. Verifica lo stato della radio prima di ripetere il reset."
   }
 }

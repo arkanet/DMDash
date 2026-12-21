@@ -8,31 +8,26 @@ const mockRemoveMessageStore = vi.fn();
 const mockRemoveNodeDB = vi.fn();
 const mockToast = vi.fn();
 
-vi.mock("@core/stores", () => {
-  // Make each store a callable fn (like a Zustand hook), and attach .getState()
-  const useDeviceStore = Object.assign(vi.fn(), {
-    getState: () => ({ removeDevice: mockRemoveDevice }),
-  });
-  const useMessageStore = Object.assign(vi.fn(), {
-    getState: () => ({ removeMessageStore: mockRemoveMessageStore }),
-  });
-  const useNodeDBStore = Object.assign(vi.fn(), {
-    getState: () => ({ removeNodeDB: mockRemoveNodeDB }),
-  });
-
-  return {
-    CurrentDeviceContext: {
-      _currentValue: { deviceId: 1234 },
-    },
-    useDevice: () => ({
-      id: 42,
-      connection: { factoryResetDevice: mockFactoryResetDevice },
-    }),
-    useDeviceStore,
-    useMessageStore,
-    useNodeDBStore,
-  };
-});
+const device = {
+  myNodeNum: 42,
+  connectionPhase: "configured",
+  connectionId: "test",
+  config: { security: { isManaged: false } },
+  connection: { factoryResetDevice: mockFactoryResetDevice },
+};
+const mark = vi.fn();
+const clear = vi.fn();
+vi.mock("@core/utils/rebootReconnect.ts", () => ({
+  markExpectedDeviceReconnect: (id: string) => mark(id),
+  clearExpectedDeviceReconnect: (id: string) => clear(id),
+  isExpectedRebootDisconnectError: (error: Error) => error.message.includes("disconnect"),
+}));
+vi.mock("@core/stores", () => ({
+  useDevice: () => device,
+  useDeviceStore: { getState: () => ({ removeDevice: mockRemoveDevice }) },
+  useMessageStore: { getState: () => ({ removeMessageStore: mockRemoveMessageStore }) },
+  useNodeDBStore: { getState: () => ({ removeNodeDB: mockRemoveNodeDB }) },
+}));
 
 vi.mock("@core/hooks/useToast.ts", () => ({
   toast: (...args: unknown[]) => mockToast(...args),
@@ -42,6 +37,10 @@ describe("FactoryResetDeviceDialog", () => {
   const mockOnOpenChange = vi.fn();
 
   beforeEach(() => {
+    mark.mockClear();
+    clear.mockClear();
+    device.config.security.isManaged = false;
+    device.myNodeNum = 42;
     mockOnOpenChange.mockClear();
     mockFactoryResetDevice.mockReset();
     mockRemoveDevice.mockClear();
@@ -50,7 +49,7 @@ describe("FactoryResetDeviceDialog", () => {
     mockToast.mockClear();
   });
 
-  it("calls factoryResetDevice, closes dialog, and after reset resolves clears messages and node DB", async () => {
+  it("awaits the write without deleting local data or claiming completion", async () => {
     // Control the promise returned by factoryResetDevice
     let resolveReset: (() => void) | undefined;
     mockFactoryResetDevice.mockImplementation(
@@ -63,21 +62,27 @@ describe("FactoryResetDeviceDialog", () => {
     render(<FactoryResetDeviceDialog open onOpenChange={mockOnOpenChange} />);
     fireEvent.click(screen.getByRole("button", { name: "Factory Reset Device" }));
 
-    // Called immediately
     expect(mockFactoryResetDevice).toHaveBeenCalledTimes(1);
-
-    // DialogWrapper awaits onConfirm (which returns undefined), so close happens on next microtask
-    await waitFor(() => {
-      expect(mockOnOpenChange).toHaveBeenCalledTimes(1);
-      expect(mockOnOpenChange).toHaveBeenCalledWith(false);
-    });
-
-    // Resolve the reset
+    expect(mark).toHaveBeenCalledWith("test");
+    expect(screen.getByRole("status")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Factory Reset Device" })).toBeNull();
+    expect(mockOnOpenChange).not.toHaveBeenCalled();
     resolveReset?.();
+    await waitFor(() => expect(mockOnOpenChange).toHaveBeenCalledWith(false));
+    expect(mockToast).toHaveBeenCalledWith({ title: expect.stringMatching(/^Command sent/) });
+    expect(mockRemoveDevice).not.toHaveBeenCalled();
+    expect(mockRemoveMessageStore).not.toHaveBeenCalled();
+    expect(mockRemoveNodeDB).not.toHaveBeenCalled();
+  });
 
-    expect(mockRemoveDevice).toHaveBeenCalledTimes(1);
-    expect(mockRemoveMessageStore).toHaveBeenCalledTimes(1);
-    expect(mockRemoveNodeDB).toHaveBeenCalledTimes(1);
+  it("blocks a reset after switching nodes", () => {
+    const dialog = () => <FactoryResetDeviceDialog open onOpenChange={mockOnOpenChange} />;
+    const view = render(dialog());
+    expect(screen.getByText("!0000002a")).toBeTruthy();
+    device.myNodeNum = 43;
+    view.rerender(dialog());
+    expect(screen.queryByRole("button", { name: "Factory Reset Device" })).toBeNull();
+    expect(mockFactoryResetDevice).not.toHaveBeenCalled();
   });
 
   it("calls onOpenChange(false) and does not call factoryResetDevice when cancel is clicked", async () => {
