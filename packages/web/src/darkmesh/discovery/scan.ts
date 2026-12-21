@@ -1,3 +1,4 @@
+import { isAtLeastVersion } from "@core/utils/settingsCapabilities";
 import { loraPresets, presetRegion } from "@core/utils/loraPresets";
 import { DISCOVERY_RECONNECT_MS } from "@core/constants/connection";
 import { clone, create, toBinary, fromBinary, equals } from "@bufbuild/protobuf";
@@ -162,6 +163,12 @@ type ReconnectHandler = (
   record: (event: BleEvent) => void,
 ) => void | (() => void);
 const handlers = new WeakMap<Link, ReconnectHandler>();
+const serialRecovery = new WeakMap<Link, () => void>();
+function liveSerial(d: Device, link: Link) {
+  return isAtLeastVersion(d.metadata?.get(0)?.firmwareVersion, [2, 8, 3])
+    ? serialRecovery.get(link)
+    : undefined;
+}
 const watchSupport = new WeakMap<Link, boolean>();
 const retryStalled = new WeakMap<Link, () => Promise<boolean>>();
 export function bluetoothWatchSupport(link: Device["connection"]) {
@@ -172,7 +179,9 @@ export function observeRadio(
   reconnect?: ReconnectHandler,
   watchAvailable?: boolean,
   retry?: () => Promise<boolean>,
+  reopenSerial?: () => void,
 ) {
+  if (reopenSerial) serialRecovery.set(link, reopenSerial);
   if (retry) retryStalled.set(link, retry);
   if (reconnect && watchAvailable !== undefined) watchSupport.set(link, watchAvailable);
   if (reconnect) handlers.set(link, reconnect);
@@ -326,7 +335,9 @@ async function tune(session: Session, id: number, goal: Home) {
 
   const config = create(Protobuf.Config.ConfigSchema, { payloadVariant: { case: "lora", value } });
   const handler = handlers.get(before.link);
-  if (!handler) {
+  const reopen = liveSerial(before.device, before.link);
+  const direct = !!handler || !!reopen;
+  if (!direct) {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([
@@ -345,12 +356,13 @@ async function tune(session: Session, id: number, goal: Home) {
   const record =
     handler && trace(session, restored ? "restore" : "tune", Preset[goal.modemPreset] ?? "");
   const cleanup = handler && record ? handler(deadline, true, record) : undefined;
-  // A single, local LoRa write can apply live. Committing an edit transaction
-  // would unconditionally shut down BLE, even on firmware with live retuning.
-  // Arm the reboot handler BEFORE the write for older firmware.
+  // A commit forces a reboot even when the firmware can retune LoRa live.
+  // If USB misses the reply, reopen once for a fresh handshake, without
+  // sending the write again. A real disconnect retires the old callback.
+  const watchdog = reopen ? setTimeout(reopen, 12000) : undefined;
   let failure: unknown;
   let live: LoRa | undefined;
-  if (handler) {
+  if (direct) {
     record?.("lora-write");
     const payload = toBinary(
       Protobuf.Admin.AdminMessageSchema,
@@ -396,6 +408,7 @@ async function tune(session: Session, id: number, goal: Home) {
       publish({ left: Math.max(0, Math.ceil((deadline - Date.now()) / 1000)) });
     }
   } finally {
+    clearTimeout(watchdog);
     cleanup?.();
     publish({ outOfRange: false, waiting: undefined, left: 0 });
   }
@@ -612,9 +625,10 @@ async function restoreHome(session: Session, id: number, home: Home, retry = fal
     const radio = current(session.self, id);
     if (!radio || !ready(radio.device)) throw Error("Radio disconnected");
     session.restore.observedTx = undefined;
-    const observed = handlers.has(radio.link)
-      ? await confirmLocalLoRa(session.self, id, radio.link)
-      : radio.lora;
+    const observed =
+      handlers.has(radio.link) || liveSerial(radio.device, radio.link)
+        ? await confirmLocalLoRa(session.self, id, radio.link)
+        : radio.lora;
     const value = settings(radio.lora, home);
     session.restore.observedTx = observed.txEnabled;
     if (matches(observed, home) && equals(schema, observed, value)) {

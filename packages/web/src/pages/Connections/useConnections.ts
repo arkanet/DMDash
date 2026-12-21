@@ -955,6 +955,7 @@ export function useConnections() {
           : undefined,
         typeof btDevice?.watchAdvertisements === "function",
         btDevice ? () => directRetryRef.current(id) : undefined,
+        serialPort ? handleRuntimeDisconnect : undefined,
       );
       // VID/PID identify a model, not an individual radio. Reject a swapped
       // board before its myInfo can replace the selected node in the store.

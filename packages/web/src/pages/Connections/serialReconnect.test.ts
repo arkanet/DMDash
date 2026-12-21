@@ -16,6 +16,10 @@ afterEach(() => {
 
 it.each([
   "discovery",
+  "legacy discovery",
+  "missing reply",
+  "unexpected reboot",
+  "TX repair",
   "drop during RX",
   "timeout",
   "wrong node",
@@ -34,6 +38,9 @@ it.each([
     modemPreset: Preset.MEDIUM_FAST,
   });
   const original = lora;
+  const writes: (typeof lora)[] = [];
+  let reads = 0;
+  const legacy = mode === "legacy discovery";
   const serial = Object.assign(new EventTarget(), {
     requestPort: vi.fn(),
     getPorts: vi.fn(async () => ports),
@@ -74,6 +81,47 @@ it.each([
           this.writable = new WritableStream({
             write(bytes) {
               const req = fromBinary(Protobuf.Mesh.ToRadioSchema, bytes.slice(4)).payloadVariant;
+              if (req.case === "packet" && req.value.payloadVariant.case === "decoded") {
+                const data = req.value.payloadVariant.value;
+                if (data.portnum !== Protobuf.Portnums.PortNum.ADMIN_APP) return;
+                expect(req.value.to).toBe(node);
+                const admin = fromBinary(
+                  Protobuf.Admin.AdminMessageSchema,
+                  data.payload,
+                ).payloadVariant;
+                if (admin.case === "setConfig" && admin.value.payloadVariant.case === "lora") {
+                  lora = admin.value.payloadVariant.value;
+                  writes.push(lora);
+                  if (mode === "TX repair" && writes.length === 2)
+                    lora = { ...lora, txEnabled: false };
+                  if (mode === "unexpected reboot" && writes.length === 1) setTimeout(reboot, 200);
+                  return;
+                }
+                expect(admin.case).toBe("getConfigRequest");
+                if (++reads === 1 && mode === "missing reply") return;
+                const payload = toBinary(
+                  Protobuf.Admin.AdminMessageSchema,
+                  create(Protobuf.Admin.AdminMessageSchema, {
+                    payloadVariant: {
+                      case: "getConfigResponse",
+                      value: { payloadVariant: { case: "lora", value: lora } },
+                    },
+                  }),
+                );
+                send({
+                  case: "packet",
+                  value: create(Protobuf.Mesh.MeshPacketSchema, {
+                    from: node,
+                    to: node,
+                    id: 1000 + reads,
+                    payloadVariant: {
+                      case: "decoded",
+                      value: { portnum: data.portnum, requestId: req.value.id, payload },
+                    },
+                  }),
+                });
+                return;
+              }
               if (req.case !== "wantConfigId") return;
               if (silent) {
                 silent = false;
@@ -85,7 +133,9 @@ it.each([
               });
               send({
                 case: "metadata",
-                value: create(Protobuf.Mesh.DeviceMetadataSchema, { firmwareVersion: "2.8.3" }),
+                value: create(Protobuf.Mesh.DeviceMetadataSchema, {
+                  firmwareVersion: legacy ? "2.7.26" : "2.8.3.65961e2",
+                }),
               });
               send({
                 case: "channel",
@@ -167,19 +217,31 @@ it.each([
       await job;
       expect(useScan.getState().error).toBe("");
       expect(useScan.getState().latest?.restore?.verified).toBe(true);
-      expect(commits).toHaveBeenCalledTimes(2);
-    } else if (mode === "discovery") {
-      const targets = scanOptions(device());
-      expect(targets).toHaveLength(11);
+      expect(commits).not.toHaveBeenCalled();
+      expect(writes).toHaveLength(2);
+    } else if (
+      legacy ||
+      ["discovery", "missing reply", "unexpected reboot", "TX repair"].includes(mode)
+    ) {
+      const targets = legacy || mode === "discovery" ? scanOptions(device()) : [Preset.LONG_FAST];
+      expect(targets).toHaveLength(legacy ? 7 : mode === "discovery" ? 11 : 1);
       const job = scan(device(), targets, 120);
       await vi.advanceTimersByTimeAsync(1500000);
       await job;
       expect(useScan.getState().error).toBe("");
-      expect(useScan.getState().latest?.results).toHaveLength(11);
+      expect(useScan.getState().latest?.results).toHaveLength(targets.length);
       expect(useScan.getState().latest?.restore?.verified).toBe(true);
       expect(pending(42)).toBe(false);
       expect(lora).toEqual(original);
-      expect(commits).toHaveBeenCalledTimes(12);
+      expect(commits).toHaveBeenCalledTimes(legacy ? 8 : 0);
+      if (!legacy) {
+        expect(writes).toHaveLength(targets.length + (mode === "TX repair" ? 2 : 1));
+        expect(
+          writes.slice(0, targets.length).every((w) => !w.txEnabled && w.channelNum === 0),
+        ).toBe(true);
+        expect(writes.at(-1)).toEqual(original);
+        if (mode === "discovery") expect(reads).toBe(13);
+      }
     } else {
       markExpectedDeviceReconnect(conn.id);
       reboot();
@@ -216,8 +278,10 @@ it.each([
     expect(saved().status).toBe("configured");
     expect(saved().expectedReconnectUntil).toBeUndefined();
     expect(serial.requestPort).not.toHaveBeenCalled();
-    expect(first.open).toHaveBeenCalledTimes(mode === "same port" ? 2 : 1);
-    expect(first.close).toHaveBeenCalledOnce();
+    expect(first.open).toHaveBeenCalledTimes(
+      mode === "same port" || mode === "missing reply" ? 2 : 1,
+    );
+    expect(first.close).toHaveBeenCalledTimes(mode === "discovery" || mode === "TX repair" ? 0 : 1);
     expect(locks).not.toContain(true);
     await result.current.removeConnection(conn.id);
   });
