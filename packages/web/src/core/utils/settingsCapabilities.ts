@@ -38,7 +38,7 @@ const parseFirmwareVersion = (firmwareVersion?: string) => {
   return [parts[0] ?? 0, parts[1] ?? 0, parts[2] ?? 0] as const;
 };
 
-const isAtLeastVersion = (
+export const isAtLeastVersion = (
   firmwareVersion: string | undefined,
   minimum: readonly [number, number, number],
 ) => {

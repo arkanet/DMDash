@@ -191,6 +191,8 @@
       "label": "Ignore MQTT"
     },
     "modemPreset": {
+      "unsupported": "Choose a preset supported by the radio firmware and region.",
+      "licensed": "This region is for licensed operators only.",
       "description": "Modem preset to use",
       "label": "Modem Preset"
     },

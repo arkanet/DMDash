@@ -274,3 +274,24 @@ it.each(["tune", "restore"] as const)(
     }
   },
 );
+
+it("updates the list on handshake and drops selections excluded by the radio", () => {
+  setupRadio();
+  radio.pendingSettingsChanges = false;
+  const view = render(<Discovery />);
+  expect(screen.queryByText(/LITE_FAST/)).toBeNull();
+  radio.metadata = new Map([
+    [0, create(Protobuf.Mesh.DeviceMetadataSchema, { firmwareVersion: "2.8.3.65961e2" })],
+  ]);
+  view.rerender(<Discovery />);
+  fireEvent.click(screen.getByRole("checkbox", { name: /LITE_FAST.*EU_866/ }));
+  expect(screen.getByRole("button", { name: "Start scan" })).toBeDisabled();
+  radio.regionPresets = create(Protobuf.Mesh.LoRaRegionPresetMapSchema, {
+    regionGroups: [{ region: 3, groupIndex: 0 }],
+    groups: [{ presets: [4, 0] }],
+  });
+  view.rerender(<Discovery />);
+  expect(screen.getAllByRole("checkbox")).toHaveLength(2);
+  expect(screen.queryByText(/LITE_FAST/)).toBeNull();
+  expect(screen.getByRole("button", { name: "Listen" })).toBeEnabled();
+});

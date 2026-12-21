@@ -543,3 +543,71 @@ it("updates only the matching interrupted session after a manual TX restore", as
   expect(history[1]).toEqual(other);
   expect(writes).toHaveLength(3);
 });
+
+it("checks each EU sibling on readback and restores the original region, slot and TX", async () => {
+  d.metadata = new Map([
+    [0, create(Protobuf.Mesh.DeviceMetadataSchema, { firmwareVersion: "2.8.3.65961e2" })],
+  ]);
+  const original = d.config.lora!;
+  const job = scan(d, [Preset.LITE_FAST, Preset.NARROW_SLOW], 10);
+  await vi.advanceTimersByTimeAsync(1500);
+  expect(resumable(d)?.plan.next).toBe(0);
+  await vi.advanceTimersByTimeAsync(11000);
+  expect(resumable(d)?.plan.next).toBe(1);
+  await vi.advanceTimersByTimeAsync(11000);
+  await job;
+  expect(writes).toMatchObject([
+    { region: 29, modemPreset: 10, channelNum: 0, txEnabled: false },
+    { region: 32, modemPreset: 13, channelNum: 0, txEnabled: false },
+    original,
+  ]);
+  expect(useScan.getState().latest?.restore?.verified).toBe(true);
+  expect(pending(42)).toBe(false);
+});
+
+it("rejects a stale plan before any write and leaves passive listening available", async () => {
+  await scan(d, [Preset.LITE_FAST], 10);
+  expect(writes).toHaveLength(0);
+  expect(pending(42)).toBe(false);
+  expect(useScan.getState().error).toContain("Scan settings");
+  const job = scan(d, [], 10);
+  await vi.advanceTimersByTimeAsync(11000);
+  await job;
+  expect(writes).toHaveLength(0);
+});
+
+it("can restore across an interrupted EU swap but refuses unrelated region edits", async () => {
+  d.metadata = new Map([
+    [0, create(Protobuf.Mesh.DeviceMetadataSchema, { firmwareVersion: "2.8.3" })],
+  ]);
+  reconnect = false;
+  const job = scan(d, [Preset.LITE_FAST, Preset.NARROW_FAST], 10);
+  await vi.advanceTimersByTimeAsync(480000);
+  await job;
+  const reattach = (region: number) => {
+    d = { ...d, connection: link(), config: { ...d.config, lora: { ...writes[0]!, region } } };
+  };
+  reconnect = true;
+  reattach(1);
+  await scan(d, [], 0, { recover: true });
+  expect(pending(42)).toBe(true);
+  expect(writes).toHaveLength(1);
+  reattach(29);
+  expect(resumable(d)?.plan.next).toBe(0);
+  d.regionPresets = create(Protobuf.Mesh.LoRaRegionPresetMapSchema, {
+    regionGroups: [{ region: 29 }],
+    groups: [{ presets: [Preset.LITE_FAST] }],
+  });
+  expect(resumable(d)).toBeUndefined();
+  const recovery = scan(d, [], 0, { recover: true });
+  await vi.advanceTimersByTimeAsync(2000);
+  await recovery;
+  expect(writes).toHaveLength(2);
+  expect(writes[1]).toMatchObject({
+    region: 3,
+    channelNum: 8,
+    txEnabled: true,
+    modemPreset: Preset.LONG_FAST,
+  });
+  expect(pending(42)).toBe(false);
+});

@@ -1,3 +1,4 @@
+import { loraPresets, presetRegion } from "@core/utils/loraPresets";
 import { DISCOVERY_RECONNECT_MS } from "@core/constants/connection";
 import { clone, create, toBinary, fromBinary, equals } from "@bufbuild/protobuf";
 import { useAppStore, useDeviceStore, type Device } from "@core/stores";
@@ -12,15 +13,10 @@ import { collector, type Result } from "./collect";
 
 export const Preset = Protobuf.Config.Config_LoRaConfig_ModemPreset;
 type LoRa = Protobuf.Config.Config_LoRaConfig;
-export const options = [
-  Preset.LONG_FAST,
-  Preset.MEDIUM_FAST,
-  Preset.MEDIUM_SLOW,
-  Preset.SHORT_FAST,
-  Preset.SHORT_SLOW,
-  Preset.LONG_MODERATE,
-  Preset.LONG_SLOW,
-];
+export function scanOptions(d: Device, region = d.config.lora?.region) {
+  if (!region) return [];
+  return loraPresets(region, d.metadata?.get(0)?.firmwareVersion, d.regionPresets).presets;
+}
 // Include only timings and fixed event codes, never BLE identifiers or payloads.
 export type BleEvent =
   | "lora-write"
@@ -312,10 +308,17 @@ async function tune(session: Session, id: number, goal: Home) {
   const self = session.self;
   const before = current(self, id);
   if (before && unverified.has(before.link)) throw Error("Reconnect required");
-  if (!before || !ready(before.device) || before.lora.region !== goal.region)
-    throw Error("LoRa / CH0");
-  const value = settings(before.lora, goal);
+  if (!before || !ready(before.device)) throw Error("LoRa / CH0");
   const restored = useScan.getState().phase === "restore";
+  if (!restored && !scanOptions(before.device).includes(goal.modemPreset))
+    throw Error("Unsupported preset");
+  if (before.lora.region !== goal.region) {
+    // Only the EU sibling switch recorded in this node's backup may cross regions.
+    const { original } = readBackup(before.lora, self);
+    if (!original.snapshot || presetRegion(original.region, goal.modemPreset) !== goal.region)
+      throw Error("LoRa / region");
+  }
+  const value = settings(before.lora, goal);
   if (matches(before.lora, goal) && (!restored || equals(schema, before.lora, value))) {
     return;
   }
@@ -464,7 +467,17 @@ export function reloadDiscovery(navigate = () => window.location.replace("/conne
 }
 
 type Plan = { self: number; start: number; targets: number[]; seconds: number; next: number };
-type Backup = Home & { plan?: Plan; sessionStart?: number };
+type Backup = Home & { plan?: Plan; sessionStart?: number; temporaryPreset?: number };
+
+function temporaryProfile(home: Home, modemPreset: number): Home {
+  return {
+    ...home,
+    region: presetRegion(home.region, modemPreset),
+    modemPreset,
+    channelNum: 0,
+    txEnabled: false,
+  };
+}
 
 // Recovery can finish after the scan has already been exported or after a
 // reload. Patch only the exact saved session. Older backups have no such ID.
@@ -492,6 +505,8 @@ function updateRecovery(
 
 function readBackup(lora: LoRa, self: number) {
   const saved: Backup = JSON.parse(localStorage.getItem(key(self)) ?? "null");
+  const next = saved?.plan?.next;
+  const planned = next == null ? undefined : saved.plan?.targets?.[next];
   if (
     !saved ||
     !Number.isInteger(saved.modemPreset) ||
@@ -500,7 +515,10 @@ function readBackup(lora: LoRa, self: number) {
     !Number.isInteger(saved.channelNum) ||
     saved.channelNum < 0 ||
     saved.channelNum > 255 ||
-    saved.region !== lora.region
+    (saved.region !== lora.region &&
+      (!saved.snapshot ||
+        (saved.temporaryPreset !== lora.modemPreset && planned !== lora.modemPreset) ||
+        !matches(lora, temporaryProfile(saved, lora.modemPreset))))
   )
     throw Error("Backup");
   const { modemPreset, channelNum, region, txEnabled, snapshot } = saved;
@@ -701,7 +719,8 @@ export function validSeconds(seconds: number) {
   return Number.isInteger(seconds) && seconds >= minSeconds && seconds <= maxSeconds;
 }
 
-function validPlan(targets: number[], seconds: number) {
+function validPlan(d: Device, targets: number[], seconds: number) {
+  const options = scanOptions(d);
   return (
     validSeconds(seconds) &&
     Array.isArray(targets) &&
@@ -722,7 +741,7 @@ export function resumable(d: Device) {
     if (
       !plan ||
       plan.self !== self ||
-      !validPlan(plan.targets, plan.seconds) ||
+      !validPlan(d, plan.targets, plan.seconds) ||
       !Number.isSafeInteger(plan.start) ||
       !Number.isInteger(plan.next) ||
       plan.next < 0 ||
@@ -771,6 +790,7 @@ async function runScan(
   let recoveryStart: number | undefined;
   const session: Session = { self, start: Date.now(), results: [], stopped: false };
   let home: Home | undefined;
+  let temporaryPreset: number | undefined;
   let error = "";
   stop = false;
   publish({
@@ -792,6 +812,7 @@ async function runScan(
       if (start.link !== d.connection || !ready(start.device)) throw Error("CH0 / LoRa");
       const saved = readBackup(start.lora, self);
       home = saved.original;
+      temporaryPreset = start.lora.modemPreset;
       recoveryStart = saved.sessionStart;
       return;
     }
@@ -814,7 +835,7 @@ async function runScan(
       seconds = saved.plan.seconds;
       home = saved.original;
     } else {
-      if (!validPlan(targets, seconds) || pending(self)) throw Error("Scan settings");
+      if (!validPlan(start.device, targets, seconds) || pending(self)) throw Error("Scan settings");
       if (targets.length) {
         if (start.link !== d.connection || !ready(start.device)) throw Error("CH0 / LoRa");
         if (usesCustomPrimary(start.device) && !allowCustomPrimary) throw Error("Confirm CH0");
@@ -840,13 +861,15 @@ async function runScan(
         live: undefined,
         step: targets.length ? `${index + 1}/${plan.length}` : undefined,
       });
-      if (home)
-        await tune(session, id, { ...home, modemPreset: preset, channelNum: 0, txEnabled: false });
+      const temporary = home && temporaryProfile(home, preset);
+      if (temporary) {
+        temporaryPreset = preset;
+        await tune(session, id, temporary);
+      }
       if (stop) break;
       let radio = current(self, id);
       if (!radio) throw Error("Radio offline");
       const data = collector(self, !!home);
-      const temporary = home && { ...home, modemPreset: preset, channelNum: 0, txEnabled: false };
       let elapsedMs = 0;
       let since = Date.now();
       let complete = false;
@@ -922,6 +945,7 @@ async function runScan(
             key(self),
             JSON.stringify({
               ...home,
+              temporaryPreset: preset,
               plan: { self, start: session.start, targets, seconds, next },
             }),
           );
@@ -949,7 +973,11 @@ async function runScan(
         try {
           localStorage.setItem(
             key(self),
-            JSON.stringify({ ...home, sessionStart: recover ? recoveryStart : session.start }),
+            JSON.stringify({
+              ...home,
+              temporaryPreset,
+              sessionStart: recover ? recoveryStart : session.start,
+            }),
           );
         } catch {
           // Keep the existing backup and still attempt to restore the radio.

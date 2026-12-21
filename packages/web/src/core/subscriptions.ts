@@ -180,6 +180,7 @@ export const subscribeAll = (
   };
 
   connection.events.onDeviceMetadataPacket.subscribe((metadataPacket) => {
+    if (!isCurrent()) return;
     recordDirectNodeResponse(metadataPacket);
     device.addMetadata(metadataPacket.from, metadataPacket.data);
   });
@@ -190,6 +191,9 @@ export const subscribeAll = (
   });
 
   connection.events.onFromRadio.subscribe((fromRadio) => {
+    if (isCurrent() && fromRadio.payloadVariant.case === "regionPresets") {
+      device.setRegionPresets(fromRadio.payloadVariant.value);
+    }
     useDebugStore.getState().addFromRadio(device.id, fromRadio);
   });
 

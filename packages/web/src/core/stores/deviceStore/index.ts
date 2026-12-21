@@ -98,6 +98,8 @@ export interface Device extends DeviceData {
   changeRegistry: ChangeRegistry; // Unified change tracking
   hardware: Protobuf.Mesh.MyNodeInfo;
   metadata: Map<number, Protobuf.Mesh.DeviceMetadata>;
+  regionPresets?: Protobuf.Mesh.LoRaRegionPresetMap;
+  setRegionPresets: (map: Protobuf.Mesh.LoRaRegionPresetMap) => void;
   connection?: MeshDevice;
   activeNode: number;
   refreshKeysNodeNum: number | undefined;
@@ -613,6 +615,10 @@ function deviceFactory(
         produce<PrivateDeviceState>((draft) => {
           const device = draft.devices.get(id);
           if (device) {
+            if (device.connection !== connection) {
+              device.metadata.delete(0);
+              device.regionPresets = undefined;
+            }
             device.connection = connection;
             // Debug: log when a connection is attached to the device
             try {
@@ -636,6 +642,14 @@ function deviceFactory(
               /* ignore */
             }
           }
+        }),
+      );
+    },
+    setRegionPresets: (map) => {
+      set(
+        produce<PrivateDeviceState>((draft) => {
+          const device = draft.devices.get(id);
+          if (device) device.regionPresets = map;
         }),
       );
     },

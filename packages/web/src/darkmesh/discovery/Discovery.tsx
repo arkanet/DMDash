@@ -1,3 +1,4 @@
+import { presetRegion } from "@core/utils/loraPresets";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "@tanstack/react-router";
@@ -16,7 +17,7 @@ import {
   minSeconds,
   maxSeconds,
   validSeconds,
-  options,
+  scanOptions,
   pending,
   Preset,
   resumable,
@@ -432,7 +433,12 @@ export default function Discovery() {
   const { i18n } = useTranslation();
   const it = i18n.language.startsWith("it");
   const navigate = useNavigate();
-  const [chosen, setChosen] = useState<number[]>([]);
+  const options = scanOptions(d);
+  const [selection, setChosen] = useState<number[]>([]);
+  const chosen = selection.filter((p) => options.includes(p));
+  const region = d.config.lora?.region;
+  const firmware = d.metadata?.get(0)?.firmwareVersion;
+  const changesRegion = region && chosen.some((p) => presetRegion(region, p) !== region);
   const [approval, authorize] = useState<{
     link: typeof d.connection;
     primary: ReturnType<typeof d.channels.get>;
@@ -460,7 +466,8 @@ export default function Discovery() {
   }, [available, d.connection]);
   useEffect(() => {
     setChosen([]);
-  }, [self]);
+    authorize(undefined);
+  }, [self, region, d.regionPresets, firmware]);
   const writing = chosen.length > 0;
   const watch = bluetoothWatchSupport(d.connection);
   const sessions =
@@ -470,6 +477,8 @@ export default function Discovery() {
     <div className="space-y-4 text-sm">
       <p>
         {it ? "Radio locale" : "Local radio"} · !{self.toString(16)} ·{" "}
+        {firmware && <>FW {firmware} · </>}
+        {region ? Protobuf.Config.Config_LoRaConfig_RegionCode[region] + " · " : ""}
         {lora?.usePreset ? Preset[lora.modemPreset] : "Custom"} · slot {lora?.channelNum || "Auto"}
         {lora && (lora.txEnabled ? " · TX ON" : " · TX OFF")}
       </p>
@@ -544,9 +553,19 @@ export default function Discovery() {
                   }}
                 />
                 {Preset[p]}
+                {!!region &&
+                  presetRegion(region, p) !== region &&
+                  " · " + Protobuf.Config.Config_LoRaConfig_RegionCode[presetRegion(region, p)]}
               </label>
             ))}
           </fieldset>
+          {!!changesRegion && (
+            <p className="text-yellow-400">
+              {it
+                ? "La scansione cambierà temporaneamente anche la regione e ripristinerà quella originale."
+                : "The scan will also temporarily switch regions and restore the original region."}
+            </p>
+          )}
           {writing && watch && (
             <p className="text-sm">
               {it ? "Ricerca annunci BLE disponibile" : "BLE advertisement monitoring available"}

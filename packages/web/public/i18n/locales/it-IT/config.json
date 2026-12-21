@@ -191,6 +191,8 @@
       "label": "Ignora MQTT"
     },
     "modemPreset": {
+      "unsupported": "Seleziona un preset compatibile con il firmware e la regione della radio.",
+      "licensed": "Regione riservata agli operatori autorizzati.",
       "description": "Preimpostazione modem da usare",
       "label": "Configurazione Modem"
     },

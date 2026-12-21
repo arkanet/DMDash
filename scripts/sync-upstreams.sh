@@ -23,4 +23,5 @@ while IFS='|' read -r source_id remote_name remote_url branch_name repo_dir base
   clone_or_fetch_external_repo "${ROOT_DIR}/${repo_dir}" "${remote_url}" "${branch_name}" "${UPDATE_WORKING_TREES}"
 done < <(list_upstreams)
 
+node "${SCRIPT_DIR}/report-lora-presets.mjs"
 log_upstream "Upstream synchronization completed"

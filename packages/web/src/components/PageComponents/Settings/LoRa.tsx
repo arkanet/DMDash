@@ -1,3 +1,6 @@
+import { useDevice } from "@core/stores";
+import { getSettingsMetadata } from "@core/utils/settingsCapabilities";
+import { loraPresets, presetRegion } from "@core/utils/loraPresets";
 import { useWaitForConfig } from "@app/core/hooks/useWaitForConfig";
 import { type LoRaValidation, LoRaValidationSchema } from "@app/validation/config/lora.ts";
 import { DynamicForm, type DynamicFormFormInit } from "@components/Form/DynamicForm.tsx";
@@ -25,17 +28,36 @@ interface LoRaConfigProps {
 export const LoRa = ({ onFormInit }: LoRaConfigProps) => {
   useWaitForConfig({ configCase: "lora" });
 
-  const { config, setChange, getEffectiveConfig, removeChange, channels } = useConfigTarget();
+  const target = useConfigTarget();
+  const effectiveLoraConfig = target.getEffectiveConfig("lora") ?? target.config.lora;
+  if (!effectiveLoraConfig) return null;
+  return (
+    <LoRaForm
+      key={String(target.isRemote) + "-" + target.targetNodeNum}
+      target={target}
+      effectiveLoraConfig={effectiveLoraConfig}
+      onFormInit={onFormInit}
+    />
+  );
+};
+
+const LoRaForm = ({
+  onFormInit,
+  target,
+  effectiveLoraConfig,
+}: LoRaConfigProps & {
+  target: ReturnType<typeof useConfigTarget>;
+  effectiveLoraConfig: Protobuf.Config.Config_LoRaConfig;
+}) => {
+  const { config, setChange, removeChange, channels, targetNodeNum, isRemote } = target;
+  const device = useDevice();
+  const firmware = getSettingsMetadata(device.metadata, targetNodeNum, isRemote)?.firmwareVersion;
+  const regionMap = isRemote ? undefined : device.regionPresets;
   const { t } = useTranslation("config");
   const methodsRef = useRef<UseFormReturn<LoRaValidation> | null>(null);
   const syncedFormValuesKeyRef = useRef<string | null>(null);
   const [formMethods, setFormMethods] = useState<UseFormReturn<LoRaValidation> | null>(null);
   const [liveLoraConfig, setLiveLoraConfig] = useState<LoRaValidation | null>(null);
-  const effectiveLoraConfig = getEffectiveConfig("lora") ?? config.lora;
-
-  if (!effectiveLoraConfig) {
-    return null;
-  }
 
   const baseLoraConfig = config.lora ?? effectiveLoraConfig;
 
@@ -174,6 +196,23 @@ export const LoRa = ({ onFormInit }: LoRaConfigProps) => {
   }, [effectiveLoraConfig, formMethods, primaryChannelSettings?.name]);
 
   const slotPreviewConfig = liveLoraConfig ?? previewFormValues;
+  const profile = loraPresets(slotPreviewConfig.region, firmware, regionMap);
+  const presetOptions = Object.fromEntries(
+    profile.presets.map((p) => [Protobuf.Config.Config_LoRaConfig_ModemPreset[p], p]),
+  );
+  const validationSchema = LoRaValidationSchema.superRefine((data, ctx) => {
+    if (!data.usePreset) return;
+    if (
+      !loraPresets(data.region, firmware, regionMap).presets.includes(data.modemPreset) ||
+      presetRegion(data.region, data.modemPreset) !== data.region
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["modemPreset"],
+        message: t("lora.modemPreset.unsupported"),
+      });
+    }
+  });
   const slotPreviewPrimaryChannelName = useMemo(
     () => getLoraPrimaryChannelName(slotPreviewConfig, primaryChannelSettings?.name),
     [primaryChannelSettings?.name, slotPreviewConfig],
@@ -229,9 +268,22 @@ export const LoRa = ({ onFormInit }: LoRaConfigProps) => {
           type: "select" as const,
           name: "modemPreset" as const,
           label: t("lora.modemPreset.label"),
-          description: t("lora.modemPreset.description"),
+          description: [
+            firmware && "FW " + firmware,
+            t("lora.modemPreset.description"),
+            profile.licensedOnly && t("lora.modemPreset.licensed"),
+            !profile.presets.includes(slotPreviewConfig.modemPreset) &&
+              t("lora.modemPreset.unsupported"),
+          ]
+            .filter(Boolean)
+            .join(" · "),
+          selectChange: (value: string) => {
+            const region = presetRegion(slotPreviewConfig.region, Number(value));
+            if (region !== slotPreviewConfig.region)
+              formMethods?.setValue("region", region, { shouldDirty: true });
+          },
           properties: {
-            enumValue: Protobuf.Config.Config_LoRaConfig_ModemPreset,
+            enumValue: presetOptions,
             formatEnumName: true,
           },
         },
@@ -267,7 +319,7 @@ export const LoRa = ({ onFormInit }: LoRaConfigProps) => {
     <DynamicForm<LoRaValidation>
       onSubmit={onSubmit}
       onFormInit={handleFormInit}
-      validationSchema={LoRaValidationSchema}
+      validationSchema={validationSchema}
       defaultValues={formValues}
       values={formValues}
       fieldGroups={[
@@ -280,8 +332,20 @@ export const LoRa = ({ onFormInit }: LoRaConfigProps) => {
               name: "region",
               label: t("lora.region.label"),
               description: t("lora.region.description"),
+              selectChange: (value: string) => {
+                if (!slotPreviewConfig.usePreset) return;
+                const region = Number(value);
+                const next = loraPresets(region, firmware, regionMap);
+                const preset = slotPreviewConfig.modemPreset;
+                if (
+                  next.defaultPreset !== undefined &&
+                  (!next.presets.includes(preset) || presetRegion(region, preset) !== region)
+                ) {
+                  formMethods?.setValue("modemPreset", next.defaultPreset, { shouldDirty: true });
+                }
+              },
               properties: {
-                enumValue: Protobuf.Config.Config_LoRaConfig_RegionCode,
+                enumValue: profile.regions,
               },
             },
             {
