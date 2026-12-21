@@ -12,6 +12,7 @@
   },
   "sendMessage": {
     "placeholder": "Enter your message here...",
+    "shortcuts": "Invio per inviare, Maiusc+Invio per andare a capo",
     "sendButton": "Invia",
     "compress": "Comprimi"
   },
