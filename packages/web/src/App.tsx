@@ -18,7 +18,9 @@ import {
 import { ErrorPage } from "@components/UI/ErrorPage.tsx";
 import { LOST_CONNECTION_CRITICAL_GRACE_MS } from "@core/constants/connection.ts";
 import { type Device, SidebarProvider, useAppStore, useDeviceStore } from "@core/stores";
-import type { Connection } from "@core/stores/deviceStore/types.ts";
+import { useTranslation } from "react-i18next";
+import { finishFactoryResetWait } from "@core/utils/rebootReconnect";
+import type { Connection, FactoryResetKind } from "@core/stores/deviceStore/types.ts";
 import { DarkMeshRuntime } from "@app/darkmesh/runtime.tsx";
 import { Connections } from "@pages/Connections/index.tsx";
 import { Types } from "@meshtastic/core";
@@ -163,6 +165,7 @@ type LostConnectionNotice = {
   severity: "warning" | "critical";
   reason: string;
   discovery?: boolean;
+  reset?: FactoryResetKind;
   connectionName?: string;
   connectionType?: Connection["type"];
 };
@@ -195,6 +198,7 @@ function LostConnectionDialog({
   notice: LostConnectionNotice | null;
   onDismiss: () => void;
 }) {
+  const { t } = useTranslation("dialog");
   const isCritical = notice?.severity === "critical";
 
   return (
@@ -218,11 +222,13 @@ function LostConnectionDialog({
             <AlertTriangleIcon
               className={isCritical ? "size-5 text-red-600" : "size-5 text-amber-500"}
             />
-            Lost Connection
+            {notice?.reset ? t("factoryReset.timeoutTitle") : "Lost Connection"}
           </AlertDialogTitle>
           <AlertDialogDescription className="space-y-3 text-left text-slate-700 dark:text-slate-200">
             <span className="block">
-              Non e' stato possibile ristabilire automaticamente la connessione al dispositivo.
+              {notice?.reset
+                ? t("factoryReset.timeoutBody")
+                : "Non e' stato possibile ristabilire automaticamente la connessione al dispositivo."}
             </span>
             {notice?.connectionName ? (
               <span className="block">
@@ -230,17 +236,27 @@ function LostConnectionDialog({
                 {notice.connectionType ? ` (${notice.connectionType})` : ""}
               </span>
             ) : null}
-            <span className="block">Motivo: {notice?.reason}</span>
-            {notice?.discovery ? (
-              <span className="block">
-                Local Mesh Discovery in pausa. Ricollega la stessa radio. Puoi riprendere dal primo
-                preset incompleto se disponibile, oppure ripristinare le impostazioni originali.
-              </span>
+            {notice?.reset ? (
+              notice.reset === "factoryResetDevice" &&
+              notice.connectionType === "bluetooth" && (
+                <span className="block">{t("factoryReset.pairing")}</span>
+              )
             ) : (
-              <span className="block">
-                Gravita: {isCritical ? "critical" : "warning"}. Riconnetti il device dalla pagina
-                Connections.
-              </span>
+              <>
+                <span className="block">Motivo: {notice?.reason}</span>
+                {notice?.discovery ? (
+                  <span className="block">
+                    Local Mesh Discovery in pausa. Ricollega la stessa radio. Puoi riprendere dal
+                    primo preset incompleto se disponibile, oppure ripristinare le impostazioni
+                    originali.
+                  </span>
+                ) : (
+                  <span className="block">
+                    Gravita: {isCritical ? "critical" : "warning"}. Riconnetti il device dalla
+                    pagina Connections.
+                  </span>
+                )}
+              </>
             )}
           </AlertDialogDescription>
         </AlertDialogHeader>
@@ -276,6 +292,9 @@ export function App() {
   const hasUsableDevice = isUsableDevice(device);
   const expectedReconnectUntil = selectedDeviceConnection?.expectedReconnectUntil ?? 0;
   const expectedReconnectConnectionId = selectedDeviceConnection?.id;
+  const reason = selectedDeviceConnection?.expectedReconnectReason;
+  const reset =
+    reason === "factoryResetDevice" || reason === "factoryResetConfig" ? reason : undefined;
   // Discovery owns its reconnect dialog, even after automatic BLE attempts
   // have stopped. The global redirect must not unmount the active scan.
   const discoveryWaiting = useScan((s) => (s.waiting?.record ? s.waiting.id : undefined));
@@ -314,11 +333,13 @@ export function App() {
   }, [scanning, hasUsableDevice, device]);
 
   useEffect(() => {
-    if (hasUsableDevice || isPublicStandaloneRoute || isConnectionsRoute) {
+    // A frozen nRF52 can leave USB open and the old session "configured".
+    // Only a new configComplete clears the pending reset on reconnect.
+    if (isPublicStandaloneRoute || (!reset && (hasUsableDevice || isConnectionsRoute))) {
       return;
     }
 
-    if (holdingDiscovery || !expectedReconnectConnectionId || !expectedReconnectUntil) {
+    if (holdingDiscovery || expectedReconnectConnectionId == null || !expectedReconnectUntil) {
       return;
     }
 
@@ -330,6 +351,18 @@ export function App() {
       const currentDevice = currentConnection?.meshDeviceId
         ? state.getDevice(currentConnection.meshDeviceId)
         : state.getDevice(selectedDeviceId);
+
+      if (reset) {
+        const stillOpen = isUsableDevice(currentDevice);
+        if (!finishFactoryResetWait(currentConnection, reset, expectedReconnectUntil, stillOpen))
+          return;
+        setLostConnectionNotice({
+          ...createLostConnectionNotice(currentConnection, "warning", ""),
+          reset,
+        });
+        if (!stillOpen && !isConnectionsRoute) void navigate({ to: "/connections", replace: true });
+        return;
+      }
 
       const discovery = !!currentDevice?.myNodeNum && pending(currentDevice.myNodeNum);
       if (isUsableDevice(currentDevice)) {
@@ -362,6 +395,7 @@ export function App() {
   }, [
     expectedReconnectConnectionId,
     expectedReconnectUntil,
+    reset,
     holdingDiscovery,
     hasUsableDevice,
     isConnectionsRoute,

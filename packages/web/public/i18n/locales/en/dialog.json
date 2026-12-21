@@ -234,18 +234,22 @@
   "factoryResetDevice": {
     "title": "Factory Reset Device",
     "confirm": "Factory Reset Device",
-    "description": "On DarkMesh 2.7.26 this clears settings, module configuration, channels, the node database, messages stored on the radio, the private key and Bluetooth pairings. Back up first. The radio disconnects and restarts with the same firmware. You may need to pair again. Chat history in this browser is kept."
+    "description": "On DarkMesh 2.7.26 this clears settings, module configuration, channels, the node database, messages stored on the radio, the private key and Bluetooth pairings. Back up first. The radio should disconnect and restart with the same firmware. You may need to pair again. Chat history in this browser is kept."
   },
   "factoryResetConfig": {
     "title": "Factory Reset Config",
     "confirm": "Factory Reset Config",
-    "description": "On DarkMesh 2.7.26 this keeps the private key and Bluetooth pairings. It restores default settings, module configuration and channels, and clears the node database and messages stored on the radio. Back up first. The radio disconnects and restarts. Chat history in this browser is kept."
+    "description": "On DarkMesh 2.7.26 this keeps the private key and Bluetooth pairings. It restores default settings, module configuration and channels, and clears the node database and messages stored on the radio. Back up first. The radio should disconnect and restart. Chat history in this browser is kept."
   },
   "factoryReset": {
     "managed": "Managed mode blocks local reset commands over USB and Bluetooth.",
     "unavailable": "Connection changed or radio not ready. Check the connected node and reopen this dialog.",
     "sending": "Sending command to the radio…",
     "sent": "Command sent. Check the radio settings after it restarts.",
-    "uncertain": "Delivery unconfirmed. Check the radio before repeating the reset."
+    "uncertain": "Delivery unconfirmed. Check the radio before proceeding. Do not repeat the reset.",
+    "nrfWarning": "On nRF52 radios including the Heltec T096, automatic restart may stall. If the radio is still frozen after 60 seconds, restart it manually once. Do not repeat the reset.",
+    "timeoutTitle": "Radio restart unconfirmed",
+    "timeoutBody": "DarkMeshWEB received no new configuration within 60 seconds. The reset may already have taken effect. If the radio is still frozen, restart it manually once. Reconnect and check its settings. Do not repeat the reset.",
+    "pairing": "A full reset clears Bluetooth pairings. If the radio has already restarted, you may just need to pair again."
   }
 }

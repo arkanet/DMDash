@@ -5,6 +5,8 @@ import {
   isExpectedRebootDisconnectError,
   markExpectedDeviceReconnect,
 } from "@core/utils/rebootReconnect.ts";
+import type { FactoryResetKind } from "@core/stores/deviceStore/types.ts";
+import { Protobuf } from "@meshtastic/core";
 import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { DialogWrapper } from "./DialogWrapper.tsx";
@@ -14,15 +16,20 @@ export interface FactoryResetDialogProps {
   onOpenChange: (open: boolean) => void;
 }
 
-type ResetKind = "factoryResetConfig" | "factoryResetDevice";
-
 export const FactoryResetDialog = ({
   open,
   onOpenChange,
   kind,
-}: FactoryResetDialogProps & { kind: ResetKind }) => {
+}: FactoryResetDialogProps & { kind: FactoryResetKind }) => {
   const { t } = useTranslation("dialog");
-  const { connection, connectionId, connectionPhase, myNodeNum, config } = useDevice();
+  const { connection, connectionId, connectionPhase, myNodeNum, config, metadata } = useDevice();
+  const local = metadata.get(0);
+  // Some T096 builds report NRF52_UNKNOWN instead of the board model.
+  const warnNrf =
+    local &&
+    /^2[.]7[.]26(?:$|[.+-])/.test(local.firmwareVersion) &&
+    (local.hwModel === Protobuf.Mesh.HardwareModel.HELTEC_MESH_NODE_T096 ||
+      local.hwModel === Protobuf.Mesh.HardwareModel.NRF52_UNKNOWN);
   const target = useRef({ connection, myNodeNum });
   const [sending, setSending] = useState(false);
   const ready =
@@ -42,7 +49,7 @@ export const FactoryResetDialog = ({
     setSending(true);
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      if (connectionId) markExpectedDeviceReconnect(connectionId);
+      if (connectionId != null) markExpectedDeviceReconnect(connectionId, 0, undefined, kind);
       // A stalled browser write can outlive the dialog. Never retry a reset.
       await Promise.race([
         connection[kind](),
@@ -52,7 +59,7 @@ export const FactoryResetDialog = ({
       ]);
       toast({ title: t("factoryReset.sent") });
     } catch (error) {
-      if (connectionId && !isExpectedRebootDisconnectError(error))
+      if (connectionId != null && !isExpectedRebootDisconnectError(error))
         clearExpectedDeviceReconnect(connectionId);
       console.warn("Local reset delivery uncertain", error);
       toast({ title: t("factoryReset.uncertain"), variant: "destructive" });
@@ -76,6 +83,11 @@ export const FactoryResetDialog = ({
       showFooter={!sending}
       onConfirm={confirm}
     >
+      {!blocked && warnNrf && (
+        <p className="text-sm font-semibold text-amber-700 dark:text-amber-300">
+          {t("factoryReset.nrfWarning")}
+        </p>
+      )}
       {sending ? (
         <p role="status">{t("factoryReset.sending")}</p>
       ) : (

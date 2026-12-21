@@ -7,6 +7,7 @@ const mockToast = vi.fn();
 
 const device = {
   myNodeNum: 42,
+  metadata: new Map<number, { hwModel: number; firmwareVersion: string }>(),
   connectionPhase: "configured",
   connectionId: "test",
   config: { security: { isManaged: false } },
@@ -15,7 +16,7 @@ const device = {
 const mark = vi.fn();
 const clear = vi.fn();
 vi.mock("@core/utils/rebootReconnect.ts", () => ({
-  markExpectedDeviceReconnect: (id: string) => mark(id),
+  markExpectedDeviceReconnect: (...args: unknown[]) => mark(...args),
   clearExpectedDeviceReconnect: (id: string) => clear(id),
   isExpectedRebootDisconnectError: (error: Error) => error.message.includes("disconnect"),
 }));
@@ -35,6 +36,7 @@ describe("FactoryResetConfigDialog", () => {
     clear.mockClear();
     device.config.security.isManaged = false;
     device.myNodeNum = 42;
+    device.metadata.clear();
     mockOnOpenChange.mockClear();
     mockFactoryReset.mockReset();
     mockToast.mockClear();
@@ -54,7 +56,7 @@ describe("FactoryResetConfigDialog", () => {
     });
 
     expect(mockToast).toHaveBeenCalledWith({ title: expect.stringMatching(/^Command sent/) });
-    expect(mark).toHaveBeenCalledWith("test");
+    expect(mark).toHaveBeenCalledWith("test", 0, undefined, "factoryResetConfig");
   });
 
   it("reports uncertainty on write failure without repeating the request", async () => {
@@ -82,6 +84,7 @@ describe("FactoryResetConfigDialog", () => {
   it("calls onOpenChange(false) and does not call factoryResetConfig when cancel is clicked", async () => {
     render(<FactoryResetConfigDialog open onOpenChange={mockOnOpenChange} />);
 
+    expect(screen.queryByText(/Heltec T096/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
 
     await waitFor(() => {

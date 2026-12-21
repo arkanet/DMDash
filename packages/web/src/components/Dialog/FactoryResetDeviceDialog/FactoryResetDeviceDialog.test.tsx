@@ -10,6 +10,7 @@ const mockToast = vi.fn();
 
 const device = {
   myNodeNum: 42,
+  metadata: new Map<number, { hwModel: number; firmwareVersion: string }>(),
   connectionPhase: "configured",
   connectionId: "test",
   config: { security: { isManaged: false } },
@@ -18,7 +19,7 @@ const device = {
 const mark = vi.fn();
 const clear = vi.fn();
 vi.mock("@core/utils/rebootReconnect.ts", () => ({
-  markExpectedDeviceReconnect: (id: string) => mark(id),
+  markExpectedDeviceReconnect: (...args: unknown[]) => mark(...args),
   clearExpectedDeviceReconnect: (id: string) => clear(id),
   isExpectedRebootDisconnectError: (error: Error) => error.message.includes("disconnect"),
 }));
@@ -41,6 +42,7 @@ describe("FactoryResetDeviceDialog", () => {
     clear.mockClear();
     device.config.security.isManaged = false;
     device.myNodeNum = 42;
+    device.metadata.clear();
     mockOnOpenChange.mockClear();
     mockFactoryResetDevice.mockReset();
     mockRemoveDevice.mockClear();
@@ -63,7 +65,7 @@ describe("FactoryResetDeviceDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "Factory Reset Device" }));
 
     expect(mockFactoryResetDevice).toHaveBeenCalledTimes(1);
-    expect(mark).toHaveBeenCalledWith("test");
+    expect(mark).toHaveBeenCalledWith("test", 0, undefined, "factoryResetDevice");
     expect(screen.getByRole("status")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Factory Reset Device" })).toBeNull();
     expect(mockOnOpenChange).not.toHaveBeenCalled();
@@ -73,6 +75,13 @@ describe("FactoryResetDeviceDialog", () => {
     expect(mockRemoveDevice).not.toHaveBeenCalled();
     expect(mockRemoveMessageStore).not.toHaveBeenCalled();
     expect(mockRemoveNodeDB).not.toHaveBeenCalled();
+  });
+
+  it.each([127, 36])("warns before resetting 2.7.26 on nRF model %i", (hwModel) => {
+    device.metadata.set(0, { hwModel, firmwareVersion: "2.7.26.2871161" });
+    render(<FactoryResetDeviceDialog open onOpenChange={mockOnOpenChange} />);
+    expect(screen.getByText(/Heltec T096/)).toBeTruthy();
+    expect(mockFactoryResetDevice).not.toHaveBeenCalled();
   });
 
   it("blocks a reset after switching nodes", () => {

@@ -234,18 +234,22 @@
   "factoryResetDevice": {
     "title": "Reset completo del nodo",
     "confirm": "Azzera il nodo",
-    "description": "Con DarkMesh 2.7.26 il nodo perde impostazioni, configurazione dei moduli, canali, elenco dei nodi, messaggi salvati sulla radio, chiave privata e abbinamenti Bluetooth. Salva prima un backup. Il nodo si scollega e si riavvia con lo stesso firmware. Potrebbe essere necessario ripetere l’abbinamento BLE. La cronologia della chat nel browser viene conservata."
+    "description": "Con DarkMesh 2.7.26 il nodo perde impostazioni, configurazione dei moduli, canali, elenco dei nodi, messaggi salvati sulla radio, chiave privata e abbinamenti Bluetooth. Salva prima un backup. Il firmware prevede la disconnessione e il riavvio con lo stesso firmware. Potrebbe essere necessario ripetere l’abbinamento BLE. La cronologia della chat nel browser viene conservata."
   },
   "factoryResetConfig": {
     "title": "Ripristino impostazioni",
     "confirm": "Ripristina impostazioni",
-    "description": "Con DarkMesh 2.7.26 il nodo conserva la chiave privata e gli abbinamenti Bluetooth. Tornano ai valori di fabbrica le impostazioni, la configurazione dei moduli e i canali. Si cancellano anche l’elenco dei nodi e i messaggi salvati sulla radio. Salva prima un backup. Il nodo si scollega e si riavvia. La cronologia della chat nel browser viene conservata."
+    "description": "Con DarkMesh 2.7.26 il nodo conserva la chiave privata e gli abbinamenti Bluetooth. Tornano ai valori di fabbrica le impostazioni, la configurazione dei moduli e i canali. Si cancellano anche l’elenco dei nodi e i messaggi salvati sulla radio. Salva prima un backup. Il firmware prevede la disconnessione e il riavvio. La cronologia della chat nel browser viene conservata."
   },
   "factoryReset": {
     "managed": "La modalità gestita blocca i comandi di reset locali via USB e Bluetooth.",
     "unavailable": "Connessione cambiata o nodo non pronto. Verifica il nodo connesso e riapri la finestra.",
     "sending": "Invio del comando alla radio…",
     "sent": "Comando inviato. Dopo il riavvio verifica le impostazioni sulla radio.",
-    "uncertain": "Invio non confermato. Verifica lo stato della radio prima di ripetere il reset."
+    "uncertain": "Invio non confermato. Controlla la radio prima di procedere. Non ripetere il reset.",
+    "nrfWarning": "Su nRF52, incluso Heltec T096, il riavvio automatico può bloccarsi. Se dopo 60 secondi il nodo è ancora fermo, riavvialo manualmente una sola volta. Non ripetere il reset.",
+    "timeoutTitle": "Riavvio del nodo non confermato",
+    "timeoutBody": "Dopo 60 secondi DarkMeshWEB non ha ricevuto una nuova configurazione. Il reset potrebbe essere già applicato. Se il nodo è ancora bloccato, riavvialo manualmente una sola volta. Ricollegati e controlla le impostazioni. Non ripetere il reset.",
+    "pairing": "Il reset completo cancella gli abbinamenti Bluetooth. Se il nodo è già ripartito, potrebbe bastare un nuovo abbinamento BLE."
   }
 }
