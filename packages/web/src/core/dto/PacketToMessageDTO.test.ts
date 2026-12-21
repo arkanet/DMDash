@@ -1,9 +1,33 @@
 import { MessageState, MessageType } from "@core/stores";
 import type { Types } from "@meshtastic/core";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import PacketToMessageDTO from "./PacketToMessageDTO.ts";
 
 describe("PacketToMessageDTO", () => {
+  it.each(["direct", "broadcast"] as const)(
+    "uses receipt time for %s without a radio clock",
+    (type) => {
+      const now = Date.parse("2026-12-21T11:01:00Z");
+      const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+      try {
+        for (const rxTime of [new Date(0), new Date(75000), new Date(NaN), undefined]) {
+          const packet = {
+            type,
+            rxTime,
+            from: 222,
+            to: 111,
+            replyId: 7,
+          } as Types.PacketMetadata<string>;
+          const message = new PacketToMessageDTO(packet, 111).toMessage();
+          expect(message.date).toBe(now);
+          expect(message.replyId).toBe(7);
+        }
+      } finally {
+        clock.mockRestore();
+      }
+    },
+  );
+
   it("marks locally echoed outgoing packets as queued", () => {
     const packet = {
       channel: 0,

@@ -8,7 +8,8 @@
     "moduleResolution": "bundler",
     "emitDeclarationOnly": false,
     "esModuleInterop": true,
+    "paths": { "@meshtastic/core": ["./packages/core/mod.ts"] },
     "types": ["@types/w3c-web-serial"]
   },
-  "include": ["src"]
+  "include": ["src", "../core/src/utils/unishox2.siara.cc.d.ts"]
 }

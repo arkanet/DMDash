@@ -127,6 +127,13 @@ export class TransportNativeBle implements Types.Transport {
   static LegacyLogRadioUuid = TransportWebBluetooth.LegacyLogRadioUuid;
   static ServiceUuid = TransportWebBluetooth.ServiceUuid;
 
+  // Capacitor addresses operations by peripheral ID. A late open or close
+  // must never unsubscribe a replacement connection to the same peripheral.
+  private static readonly owners = new Map<string, TransportNativeBle>();
+  private ownsLink() {
+    return TransportNativeBle.owners.get(this.deviceId) === this;
+  }
+
   private _toDevice: WritableStream<Uint8Array>;
   private _fromDevice: ReadableStream<Types.DeviceOutput>;
   private fromDeviceController?: ReadableStreamDefaultController<Types.DeviceOutput>;
@@ -142,27 +149,9 @@ export class TransportNativeBle implements Types.Transport {
 
   private constructor(private readonly deviceId: string) {
     this._fromDevice = new ReadableStream<Types.DeviceOutput>({
-      start: async (ctrl) => {
+      start: (ctrl) => {
         this.fromDeviceController = ctrl;
         this.emitStatus(Types.DeviceStatusEnum.DeviceConnecting);
-
-        try {
-          await this.runBleOperation(() =>
-            BleClient.startNotifications(
-              this.deviceId,
-              TransportNativeBle.ServiceUuid,
-              TransportNativeBle.FromNumUuid,
-              this.onFromNumChanged,
-              { timeout: BLE_OPERATION_TIMEOUT_MS },
-            ),
-          );
-          await this.startLogNotifications();
-          this.emitStatus(Types.DeviceStatusEnum.DeviceConnected);
-          this.readFromRadio();
-        } catch {
-          this.connected = false;
-          this.emitStatus(Types.DeviceStatusEnum.DeviceDisconnected, "notify-failed");
-        }
       },
     });
 
@@ -192,13 +181,31 @@ export class TransportNativeBle implements Types.Transport {
     await ensureNativeBleInitialized();
 
     const transport = new TransportNativeBle(deviceId);
+    TransportNativeBle.owners.set(deviceId, transport);
     try {
       await BleClient.connect(deviceId, transport.onBleDisconnected, {
         timeout: BLE_CONNECT_TIMEOUT_MS,
         skipDescriptorDiscovery: true,
       });
+      if (!transport.ownsLink()) throw Error("Superseded Bluetooth connection");
       transport.connected = true;
       await transport.ensureMeshtasticService();
+      if (!transport.ownsLink() || !transport.connected)
+        throw Error("Bluetooth disconnected during setup");
+      // The notification descriptor is only available after the connection
+      // and service discovery, especially on the first open after a reboot.
+      await BleClient.startNotifications(
+        deviceId,
+        TransportNativeBle.ServiceUuid,
+        TransportNativeBle.FromNumUuid,
+        transport.onFromNumChanged,
+        { timeout: BLE_OPERATION_TIMEOUT_MS },
+      );
+      await transport.startLogNotifications();
+      if (!transport.ownsLink() || !transport.connected)
+        throw Error("Bluetooth disconnected during setup");
+      transport.emitStatus(Types.DeviceStatusEnum.DeviceConnected);
+      transport.readFromRadio();
       return transport;
     } catch (error) {
       await transport.disconnect();
@@ -215,17 +222,18 @@ export class TransportNativeBle implements Types.Transport {
   }
 
   async disconnect(): Promise<void> {
+    if (this.closingByUser) return;
     try {
+      this.connected = false;
       this.closingByUser = true;
       this.clearReadRetry();
       this.emitStatus(Types.DeviceStatusEnum.DeviceDisconnected, "user");
-      await this.stopNotifications();
-      await BleClient.disconnect(this.deviceId);
+      if (this.ownsLink()) await this.stopNotifications();
+      if (this.ownsLink()) await BleClient.disconnect(this.deviceId);
     } catch {
-      // Cleanup should stay best-effort; MeshDevice already treats disconnect as terminal.
+      // MeshDevice already treats disconnect as terminal.
     } finally {
-      this.connected = false;
-      this.closingByUser = false;
+      if (this.ownsLink()) TransportNativeBle.owners.delete(this.deviceId);
     }
   }
 
@@ -276,7 +284,7 @@ export class TransportNativeBle implements Types.Transport {
 
   private async startLogNotifications(): Promise<void> {
     const logUuid = await this.getAvailableLogCharacteristicUuid();
-    if (!logUuid) {
+    if (!logUuid || !this.ownsLink()) {
       return;
     }
 
@@ -328,7 +336,7 @@ export class TransportNativeBle implements Types.Transport {
       );
     } catch {}
 
-    if (!this.logCharacteristicUuid) {
+    if (!this.logCharacteristicUuid || !this.ownsLink()) {
       return;
     }
 
@@ -429,7 +437,10 @@ export class TransportNativeBle implements Types.Transport {
   }
 
   private async runBleOperation<T>(operation: () => Promise<T>): Promise<T> {
-    const run = this.bleOperationQueue.then(operation);
+    const run = this.bleOperationQueue.then(() => {
+      if (!this.ownsLink()) throw Error("Superseded Bluetooth connection");
+      return operation();
+    });
     this.bleOperationQueue = run.then(
       () => undefined,
       () => undefined,

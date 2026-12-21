@@ -4,6 +4,7 @@ import {
   cancel,
   pending,
   scan,
+  scanOptions,
   useScan,
   verifyLateRestore,
   historyKey,
@@ -17,6 +18,7 @@ import { MeshDevice, Types, Protobuf } from "@meshtastic/core";
 import { TransportWebBluetooth } from "@meshtastic/transport-web-bluetooth";
 import { useDeviceStore } from "@core/stores";
 import { markExpectedDeviceReconnect } from "@core/utils/rebootReconnect";
+import { TransportNativeBle } from "./TransportNativeBle";
 import { useConnections } from "./useConnections";
 
 afterEach(() => {
@@ -200,6 +202,7 @@ it("reopens the chooser on manual retry without reloading or accepting a differe
 });
 
 it.each([
+  "eleven presets",
   "live retune",
   "live TX repair",
   "absent browser APIs and two hung opens",
@@ -235,7 +238,7 @@ it.each([
   "silent config",
   "incomplete config",
   "progressing config",
-])("bounds real scan + connection manager across four BLE retunes (%s)", async (mode) => {
+])("bounds real scan + connection manager across BLE retunes (%s)", async (mode) => {
   vi.useFakeTimers();
   localStorage.clear();
   const gatt = { disconnect: vi.fn() };
@@ -396,6 +399,11 @@ it.each([
             case: "myInfo",
             value: create(Protobuf.Mesh.MyNodeInfoSchema, { myNodeNum: 42 }),
           });
+          if (mode === "eleven presets")
+            push({
+              case: "metadata",
+              value: create(Protobuf.Mesh.DeviceMetadataSchema, { firmwareVersion: "2.8.3" }),
+            });
           push({
             case: "channel",
             value: create(Protobuf.Channel.ChannelSchema, {
@@ -529,7 +537,10 @@ it.each([
             late = resolve;
           }),
       );
-    const targets = [Preset.LONG_FAST, Preset.MEDIUM_FAST, Preset.MEDIUM_SLOW, Preset.SHORT_FAST];
+    const targets =
+      mode === "eleven presets"
+        ? scanOptions(device())
+        : [Preset.LONG_FAST, Preset.MEDIUM_FAST, Preset.MEDIUM_SLOW, Preset.SHORT_FAST];
     const task = scan(device(), targets, cachedOnly ? 300 : 120);
     await vi.advanceTimersByTimeAsync(249);
     expect(open).toHaveBeenCalledTimes(1);
@@ -555,7 +566,22 @@ it.each([
         ? 1
         : 2,
     );
-    if (live || noApi) {
+    if (mode === "eleven presets") {
+      expect(targets).toHaveLength(11);
+      await vi.advanceTimersByTimeAsync(1800000);
+      expect(useScan.getState().error).toBe("");
+      expect(requestDevice).not.toHaveBeenCalled();
+      expect(saved().status).toBe("configured");
+      expect(writes.map((r) => r.modemPreset)).toEqual([...targets, Preset.MEDIUM_FAST]);
+      expect(useScan.getState().latest?.results.map((r) => r.seconds)).toEqual(
+        targets.map(() => 120),
+      );
+      expect(useScan.getState().latest?.restore).toMatchObject({
+        verified: true,
+        observedTx: true,
+      });
+      expect(pending(42)).toBe(false);
+    } else if (live || noApi) {
       await vi.advanceTimersByTimeAsync(800000);
       expect(requestDevice).not.toHaveBeenCalled();
       expect(useScan.getState().phase).toBe("idle");
@@ -1061,6 +1087,75 @@ it.each(["slow NodeDB", "saved radio", "silent", "unrelated traffic"])(
       expect(gatt.connect).toHaveBeenCalledOnce();
       expect(requestDevice).toHaveBeenCalledTimes(mode === "saved radio" ? 1 : 0);
       expect(writes.filter((w) => w !== "heartbeat")).toEqual(["wantConfigId"]);
+      await result.current.removeConnection(conn.id);
+    });
+  },
+);
+
+it.each(["web stale handle", "web silent", "native silent"] as const)(
+  "bounds the BLE reconnect after saving settings (%s)",
+  async (mode) => {
+    vi.useFakeTimers();
+    const old = Object.assign(new EventTarget(), { id: "test-ble" });
+    const fresh = Object.assign(new EventTarget(), { id: old.id });
+    const requestDevice = vi.fn();
+    vi.stubGlobal("navigator", {
+      ...navigator,
+      bluetooth: { requestDevice, getDevices: async () => [fresh] },
+    });
+    const transport = () => ({
+      fromDevice: new ReadableStream(),
+      toDevice: new WritableStream(),
+      disconnect: vi.fn().mockResolvedValue(undefined),
+    });
+    let reboot = false;
+    const web = vi
+      .spyOn(TransportWebBluetooth, "createFromDevice")
+      .mockImplementation(async (device) => {
+        if (reboot && mode === "web stale handle" && device !== fresh)
+          throw new DOMException("GATT Server is disconnected", "NetworkError");
+        return transport() as unknown as TransportWebBluetooth;
+      });
+    vi.spyOn(TransportNativeBle, "createFromDeviceId").mockImplementation(
+      async () => transport() as unknown as TransportNativeBle,
+    );
+    vi.spyOn(MeshDevice.prototype, "configure").mockResolvedValue(1);
+    vi.spyOn(MeshDevice.prototype, "heartbeat").mockResolvedValue(1);
+    const { result } = renderHook(() => useConnections());
+    await act(async () => {
+      const conn = result.current.addConnection(
+        {
+          type: "bluetooth",
+          name: "Test",
+          deviceId: old.id,
+          transport: mode === "native silent" ? "native" : "web",
+        },
+        old as BluetoothDevice,
+      );
+      const saved = () =>
+        useDeviceStore
+          .getState()
+          .getSavedConnections()
+          .find((c) => c.id === conn.id)!;
+      const link = () => useDeviceStore.getState().getDevice(saved().meshDeviceId!)!.connection!;
+      expect(await result.current.connect(conn.id)).toBe(true);
+      await vi.advanceTimersByTimeAsync(1);
+      const first = link();
+      first.events.onDeviceStatus.dispatch(Types.DeviceStatusEnum.DeviceConfigured);
+      first.events.onConfigComplete.dispatch(first.configId);
+      markExpectedDeviceReconnect(conn.id);
+      reboot = true;
+      first.events.onDeviceStatus.dispatch(Types.DeviceStatusEnum.DeviceDisconnected);
+      await vi.advanceTimersByTimeAsync(15000);
+      if (mode === "web stale handle") {
+        expect(web.mock.calls.at(-1)?.[0]).toBe(fresh);
+        expect(link()).not.toBe(first);
+        link().events.onDeviceStatus.dispatch(Types.DeviceStatusEnum.DeviceConfigured);
+        link().events.onConfigComplete.dispatch(link().configId);
+      }
+      await vi.advanceTimersByTimeAsync(50000);
+      expect(saved().status).toBe(mode === "web stale handle" ? "configured" : "error");
+      expect(requestDevice).not.toHaveBeenCalled();
       await result.current.removeConnection(conn.id);
     });
   },

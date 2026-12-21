@@ -235,6 +235,7 @@ export const decodePacket = (device: MeshDevice) =>
               break;
             }
 
+            case "regionPresets": // Delivered to clients via onFromRadio above.
             case "mqttClientProxyMessage": {
               break;
             }

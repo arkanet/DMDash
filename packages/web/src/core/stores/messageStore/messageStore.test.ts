@@ -197,6 +197,7 @@ describe("MessageStore persistence & rehydrate", () => {
       };
       const localEcho = {
         ...deliveredMessage,
+        date: deliveredMessage.date + 60000,
         state: MessageState.Waiting,
       };
 
@@ -210,6 +211,7 @@ describe("MessageStore persistence & rehydrate", () => {
       });
 
       expect(message?.state).toBe(MessageState.Ack);
+      expect(message?.date).toBe(deliveredMessage.date);
     });
   });
 

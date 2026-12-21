@@ -6,6 +6,7 @@ import {
   type BleEvent,
   hasRadioSnapshot,
   observeRadio,
+  pending,
   useScan,
 } from "@app/darkmesh/discovery/scan";
 import type {
@@ -28,6 +29,7 @@ import {
 } from "@app/pages/Connections/utils";
 import { useAppStore, useDeviceStore, useMessageStore, useNodeDBStore } from "@core/stores";
 import { subscribeAll } from "@core/subscriptions.ts";
+import { markExpectedDeviceReconnect } from "@core/utils/rebootReconnect";
 import { randId } from "@core/utils/randId.ts";
 import { MeshDevice, Types } from "@meshtastic/core";
 import { TransportHTTP } from "@meshtastic/transport-http";
@@ -251,7 +253,7 @@ function beginBleWindow(id: ConnectionId, until: number, retryAt = 0, record?: R
       if (!conn || userDisconnects.has(id)) return;
       removeBluetoothDisconnectListener(id);
       stopConnectionTasks(id);
-      staleBluetooth.add(id);
+      if (conn.type === "bluetooth" && conn.transport !== "native") staleBluetooth.add(id);
       transports.delete(id);
       const device = conn.meshDeviceId ? state.getDevice(conn.meshDeviceId) : undefined;
       device?.setStatus(Types.DeviceStatusEnum.DeviceDisconnected);
@@ -386,7 +388,45 @@ function clearConnectionReconnect(id: ConnectionId): void {
   backgroundReconnects.delete(id);
 }
 
+// A USB reboot may replace the SerialPort object. Keep identity and the
+// absolute deadline across all enumeration, open and config attempts.
+const serialWindows = new Map<
+  ConnectionId,
+  {
+    node?: number;
+    rejected: WeakSet<SerialPort>;
+    timer: ReturnType<typeof setTimeout>;
+  }
+>();
+const serialClosing = new WeakMap<SerialPort, Promise<void>>();
+
+function beginSerialWindow(id: ConnectionId, until: number) {
+  if (serialWindows.has(id)) return;
+  const state = useDeviceStore.getState();
+  const saved = state.getSavedConnections().find((c) => c.id === id);
+  const node = saved?.meshDeviceId ? state.getDevice(saved.meshDeviceId)?.myNodeNum : undefined;
+  const timer = setTimeout(
+    () => {
+      resetConnectionReconnect(id);
+      stopConnectionTasks(id);
+      transports.delete(id);
+      const store = useDeviceStore.getState();
+      const conn = store.getSavedConnections().find((c) => c.id === id);
+      if (!conn) return;
+      const device = conn.meshDeviceId ? store.getDevice(conn.meshDeviceId) : undefined;
+      device?.setStatus(Types.DeviceStatusEnum.DeviceDisconnected);
+      device?.setConnectionPhase("disconnected");
+      if (store.getActiveConnectionId() === id) store.setActiveConnectionId(null);
+      store.updateSavedConnection(id, { status: "error", error: getReconnectTimeoutMessage(conn) });
+    },
+    Math.max(0, until - Date.now()),
+  );
+  serialWindows.set(id, { node, timer, rejected: new WeakSet() });
+}
+
 function resetConnectionReconnect(id: ConnectionId): void {
+  clearTimeout(serialWindows.get(id)?.timer);
+  serialWindows.delete(id);
   clearTimeout(bleWindows.get(id)?.timer);
   bleWindows.get(id)?.watch?.controller.abort();
   bleWindows.delete(id);
@@ -397,6 +437,7 @@ function resetConnectionReconnect(id: ConnectionId): void {
 }
 
 function getNextConnectionReconnectDelay(id: ConnectionId): number {
+  if (serialWindows.has(id)) return 2000;
   const recovery = bleWindows.get(id);
   if (recovery?.record) {
     // Without a scan API, opening GATT while the radio is still rebooting
@@ -570,12 +611,7 @@ export function useConnections() {
             } catch {}
           }
 
-          const sp = transport as SerialPort & { close?: () => Promise<void> };
-          if (sp.close) {
-            try {
-              await sp.close();
-            } catch {}
-          }
+          if (conn.type === "serial") await serialClosing.get(transport as SerialPort);
 
           transports.delete(id);
         }
@@ -647,7 +683,9 @@ export function useConnections() {
         .getState()
         .getSavedConnections()
         .find((c) => c.id === id);
-      if (saved?.type === "bluetooth" && saved.transport !== "native") {
+      if (saved?.type === "serial" && saved.expectedReconnectUntil)
+        beginSerialWindow(id, saved.expectedReconnectUntil);
+      if (saved?.type === "bluetooth") {
         beginBleWindow(
           id,
           saved.expectedReconnectUntil ?? Date.now() + CONNECTION_RECONNECT_TIMEOUT_MS,
@@ -787,7 +825,13 @@ export function useConnections() {
       const nodeDB = addNodeDB(deviceId);
       const messageStore = addMessageStore(deviceId);
       const discovery = btDevice ? bleWindows.get(id)?.record : undefined;
-      const meshDevice = new MeshDevice(transport, discovery ? ONLY_CONFIG : deviceId);
+      const serialRecovery = serialPort ? serialWindows.get(id) : undefined;
+      const nativeBle = conn?.type === "bluetooth" && !btDevice;
+      const localDiscovery = (serialRecovery || nativeBle) && useScan.getState().waiting?.id === id;
+      const meshDevice = new MeshDevice(
+        transport,
+        discovery || localDiscovery ? ONLY_CONFIG : deviceId,
+      );
       const getCurrentRuntimeState = () => {
         const state = useDeviceStore.getState();
         const currentConnection = state
@@ -813,17 +857,23 @@ export function useConnections() {
         !userDisconnects.has(id) &&
         (autoReconnectDuringSetup || isCurrentRuntimeConfigured());
       const handleRuntimeDisconnect = () => {
+        if (!isCurrent() || userDisconnects.has(id)) return;
+        // A drop during RX can precede the scan loop's next 500 ms tick.
+        // Arm recovery now, only for the active multi-preset session.
+        if (serialPort && useScan.getState().phase === "listen" && isCurrentRuntimeConfigured()) {
+          const self = useDeviceStore.getState().getDevice(linkedDeviceId)?.myNodeNum;
+          if (self && pending(self)) markExpectedDeviceReconnect(id, 0, DISCOVERY_RECONNECT_MS);
+        }
         const currentConnection = useDeviceStore
           .getState()
           .getSavedConnections()
           .find((connection) => connection.id === id);
 
-        if (!currentConnection || userDisconnects.has(id) || !isCurrent()) {
-          return;
-        }
+        if (!currentConnection) return;
 
         const shouldReconnect = shouldReconnectAfterRuntimeDisconnect(currentConnection);
         if (!shouldReconnect && !isCurrentRuntimeConfigured()) {
+          if (serialPort) stopConnectionTasks(id);
           device.setConnectionPhase("disconnected");
           updateStatus(id, "error", CONNECTION_LOST_MESSAGE);
           resetConnectionReconnect(id);
@@ -847,6 +897,7 @@ export function useConnections() {
 
         const shouldReconnect = shouldReconnectAfterRuntimeDisconnect(currentConnection);
         if (!shouldReconnect && !isCurrentRuntimeConfigured()) {
+          if (serialPort) stopConnectionTasks(id);
           const message = error instanceof Error ? error.message : CONNECTION_LOST_MESSAGE;
           device.setConnectionPhase("disconnected");
           updateStatus(id, "error", message);
@@ -904,7 +955,20 @@ export function useConnections() {
           : undefined,
         typeof btDevice?.watchAdvertisements === "function",
         btDevice ? () => directRetryRef.current(id) : undefined,
+        serialPort ? handleRuntimeDisconnect : undefined,
       );
+      // VID/PID identify a model, not an individual radio. Reject a swapped
+      // board before its myInfo can replace the selected node in the store.
+      let serialNode: number | undefined;
+      const stopIdentity = serialRecovery?.node
+        ? meshDevice.events.onMyNodeInfo.subscribe((info) => {
+            serialNode = info.myNodeNum;
+            if (serialNode !== serialRecovery.node) {
+              if (serialPort) serialRecovery.rejected.add(serialPort);
+              handleRuntimeDisconnect();
+            }
+          })
+        : undefined;
       subscribeAll(device, meshDevice, messageStore, nodeDB, isCurrent);
 
       // Store transport locally for cleanup (BT/Serial only)
@@ -936,21 +1000,24 @@ export function useConnections() {
             const retry = shouldAutoReconnect(currentConnection);
             const message = isExpectedReconnectActive(currentConnection)
               ? EXPECTED_RECONNECT_MESSAGE
-              : i18next.t("connections:bleConfigTimeout", "Bluetooth configuration timed out.");
+              : serialPort
+                ? "USB configuration timed out."
+                : i18next.t("connections:bleConfigTimeout", "Bluetooth configuration timed out.");
             markConnectionLost(id, message);
             if (retry) scheduleConnectionReconnect(id);
             else resetConnectionReconnect(id);
           },
-          discovery
+          discovery || serialRecovery || localDiscovery
             ? DISCOVERY_CONFIG_IDLE_MS
             : Math.min(BLE_CONFIG_IDLE_MS, Math.max(0, configDeadline - Date.now())),
         );
       };
-      if (btDevice) armConfigTimer();
+      const monitorConfig = btDevice || serialPort || nativeBle;
+      if (monitorConfig) armConfigTimer();
       // Mesh traffic and heartbeats do not prove configuration progress.
       let firstFrame = true;
       let configFinished = false;
-      const stopProgress = btDevice
+      const stopProgress = monitorConfig
         ? meshDevice.events.onFromRadio.subscribe(({ payloadVariant }) => {
             switch (payloadVariant.case) {
               case "myInfo":
@@ -973,6 +1040,13 @@ export function useConnections() {
           if (!isCurrent() || configCompleteId !== meshDevice.configId || configFinished) return;
           // Duplicate completion events cannot cancel the next reboot window.
           configFinished = true;
+          if (
+            (serialRecovery?.node && serialNode !== serialRecovery.node) ||
+            (localDiscovery && !hasRadioSnapshot(meshDevice))
+          ) {
+            handleRuntimeDisconnect();
+            return;
+          }
           if (discovery && !hasRadioSnapshot(meshDevice)) {
             discovery("config-incomplete");
             handleRuntimeDisconnect();
@@ -1015,7 +1089,13 @@ export function useConnections() {
       });
       connectionSubscriptions.set(id, () => {
         retired = true;
-        if (btDevice) void Promise.resolve(transport.disconnect()).catch(() => {});
+        stopIdentity?.();
+        if (serialPort)
+          serialClosing.set(
+            serialPort,
+            transport.disconnect().catch(() => {}),
+          );
+        if (btDevice || nativeBle) void Promise.resolve(transport.disconnect()).catch(() => {});
         clearTimeout(configTimer);
         stopProgress?.();
         unsubConfigComplete();
@@ -1093,6 +1173,7 @@ export function useConnections() {
             }
 
             console.error(`[useConnections] Failed to configure:`, error);
+            if (serialPort) stopConnectionTasks(id);
             device.setConnectionPhase("disconnected");
             updateStatus(id, "error", error.message);
           });
@@ -1142,6 +1223,8 @@ export function useConnections() {
             expectedReconnectReason: undefined,
           });
       }
+      const serialWindow = serialWindows.get(id);
+      const bleWindow = bleWindows.get(id);
       const nextStatus: ConnectionStatus =
         opts?.reconnect || opts?.background || conn.status === "error"
           ? "reconnecting"
@@ -1218,6 +1301,10 @@ export function useConnections() {
               transport = await TransportNativeBle.createFromDeviceId(nativeDeviceId);
             }
 
+            if (userDisconnects.has(id) || bleWindow !== bleWindows.get(id)) {
+              await transport.disconnect();
+              return false;
+            }
             setupMeshDevice(id, transport, undefined, undefined, opts?.background);
             clearConnectionReconnect(id);
             return true;
@@ -1264,67 +1351,59 @@ export function useConnections() {
           if (!("serial" in navigator)) {
             throw new Error("Web Serial not supported");
           }
-          let port = transports.get(id) as SerialPort | undefined;
-          if (!port) {
-            // Find a previously granted port by vendor/product
-            const ports: SerialPort[] = await (
-              navigator as Navigator & {
-                serial: { getPorts: () => Promise<SerialPort[]> };
-              }
-            ).serial.getPorts();
-            if (ports && conn.usbVendorId && conn.usbProductId) {
-              port = ports.find((p: SerialPort) => {
-                const info =
-                  (
-                    p as SerialPort & {
-                      getInfo?: () => {
-                        usbVendorId?: number;
-                        usbProductId?: number;
-                      };
-                    }
-                  ).getInfo?.() ?? {};
-                return (
-                  info.usbVendorId === conn.usbVendorId && info.usbProductId === conn.usbProductId
-                );
-              });
-            }
+          const obsolete = () =>
+            userDisconnects.has(id) ||
+            serialWindow !== serialWindows.get(id) ||
+            !useDeviceStore
+              .getState()
+              .getSavedConnections()
+              .some((c) => c.id === id);
+          const previous = transports.get(id) as SerialPort | undefined;
+          const ports = await navigator.serial.getPorts();
+          if (obsolete()) return false;
+          const matches = ports.filter((candidate) => {
+            if (candidate.connected === false || serialWindow?.rejected.has(candidate))
+              return false;
+            const info = candidate.getInfo();
+            return (
+              conn.usbVendorId != null &&
+              conn.usbProductId != null &&
+              info.usbVendorId === conn.usbVendorId &&
+              info.usbProductId === conn.usbProductId
+            );
+          });
+          // Never guess between identical boards or prompt during a reboot.
+          let port =
+            previous && matches.includes(previous)
+              ? previous
+              : matches.length === 1
+                ? matches[0]
+                : undefined;
+          if (!port && opts?.allowPrompt && !opts.background) {
+            port = await navigator.serial.requestPort({});
           }
-          if (!port && opts?.allowPrompt) {
-            port = await (
-              navigator as Navigator & {
-                serial: {
-                  requestPort: (options: Record<string, unknown>) => Promise<SerialPort>;
-                };
-              }
-            ).serial.requestPort({});
-          }
-          if (!port) {
-            throw new Error("Serial port not available. Re-select the port.");
-          }
-
-          // Ensure the port is closed before opening it
-          const portWithStreams = port as SerialPort & {
-            readable: ReadableStream | null;
-            writable: WritableStream | null;
-            close: () => Promise<void>;
-          };
-          if (portWithStreams.readable || portWithStreams.writable) {
-            try {
-              await portWithStreams.close();
-              await new Promise((resolve) => setTimeout(resolve, 100));
-            } catch (err) {
-              console.warn("Error closing port before reconnect:", err);
-            }
-          }
-
+          if (!port) throw new Error("Serial port not available. Re-select the port.");
+          await serialClosing.get(port);
+          if (obsolete()) return false;
           const transport = await TransportWebSerial.createFromPort(port);
+          if (obsolete()) {
+            await transport.disconnect();
+            return false;
+          }
           setupMeshDevice(id, transport, undefined, port, opts?.background);
           clearConnectionReconnect(id);
           // Status will be set to "configured" by onConfigComplete event
           return true;
         }
       } catch (err: unknown) {
-        if (userDisconnects.has(id)) return false;
+        if (
+          userDisconnects.has(id) ||
+          (conn.type === "bluetooth" &&
+            conn.transport === "native" &&
+            bleWindow !== bleWindows.get(id)) ||
+          (conn.type === "serial" && serialWindow !== serialWindows.get(id))
+        )
+          return false;
         const outOfRange =
           conn.type === "bluetooth" &&
           conn.transport !== "native" &&
@@ -1339,7 +1418,16 @@ export function useConnections() {
               ? "open-timeout"
               : "open-failed",
         );
-        if (outOfRange || String(err).includes("Bluetooth connection timeout"))
+        // Chrome may report a stale GATT instance as a generic NetworkError.
+        // Look up the same authorized ID again on the next background attempt.
+        if (
+          outOfRange ||
+          String(err).includes("Bluetooth connection timeout") ||
+          (opts?.background &&
+            conn.type === "bluetooth" &&
+            conn.transport !== "native" &&
+            !recovery?.record)
+        )
           staleBluetooth.add(id);
         const isExpectedReconnect = isExpectedReconnectActive(conn);
         const message =
@@ -1357,7 +1445,10 @@ export function useConnections() {
             .find((connection) => connection.id === id) ?? conn;
         const reconnectTimedOut = hasConnectionReconnectTimedOut(id, currentConnection);
         const needsPrompt =
-          !outOfRange && !bleWindows.has(id) && isPromptRequiredReconnectError(err);
+          !outOfRange &&
+          !bleWindows.has(id) &&
+          !serialWindow &&
+          isPromptRequiredReconnectError(err);
         const canContinueAutomaticReconnect =
           Boolean(opts?.background) || isExpectedReconnectActive(currentConnection);
         const shouldReconnect =
@@ -1550,19 +1641,7 @@ export function useConnections() {
                 dev.gatt.disconnect();
               }
             }
-            if (conn.type === "serial") {
-              const port = transport as SerialPort & {
-                close?: () => Promise<void>;
-                readable?: ReadableStream | null;
-              };
-              if (port.close && port.readable) {
-                try {
-                  await port.close();
-                } catch (err) {
-                  console.warn("Error closing serial port:", err);
-                }
-              }
-            }
+            if (conn.type === "serial") await serialClosing.get(transport as SerialPort);
           }
 
           // Clear the device's connectionId link

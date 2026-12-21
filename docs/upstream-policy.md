@@ -1,6 +1,6 @@
 # Upstream Policy
 
-`DMDash` tracks four upstream repositories, but they do not all play the same role.
+`DMDash` tracks five upstream repositories, but they do not all play the same role.
 
 ## Roles
 
@@ -12,6 +12,9 @@
   - Source: `https://github.com/meshtastic/protobufs.git`
   - Role: protocol contract and compatibility guardrail
   - Allowed action: inspect, compare, validate schema compatibility
+- `upstream-firmware`
+  - The Meshtastic firmware defines LoRa preset groups, region plans and hardware support.
+  - Compare the release tags and the development branch before changing fallback profiles.
 - `upstream-darkmesh-android`
   - Source: `https://github.com/emp3r0r7/DarkMesh.git`
   - Role: feature and UX reference
@@ -76,3 +79,11 @@ pnpm report:compatibility
 4. If `upstream-web` changed, review the delta first because it is the codebase base.
 5. If DarkMesh Android or firmware changed, port only the intended behavior into the DarkMesh layer.
 6. If protobuf compatibility changes, block feature merges until `docs/compatibility-matrix.md` has been updated.
+
+## LoRa capabilities
+
+`pnpm sync:upstreams` reads the fetched Meshtastic protobufs, firmware release and branch refs, and DarkMesh firmware branches. `pnpm sync:system` also includes the results in the compatibility report. Run `node scripts/report-lora-presets.mjs` to repeat the check offline with existing mirrors.
+
+Review warnings for new or reassigned IDs, changes to `FromRadio.region_presets` and differences from the regional profiles in Meshtastic 2.8.3 (`65961e2`). Check the firmware's `RadioInterface.cpp`, `MeshRadio.h` and `DisplayFormatters.cpp` before updating the local protobufs, fallback rules in `loraPresets.ts` and slot calculations in `loraConfig.ts`. Move the comparison baseline after testing the new profiles.
+
+Discovery and LoRa settings share the same local radio map. When the firmware omits the map, the dashboard uses the reported version and region. Remote settings use the target node's own firmware metadata. An enum declaration alone cannot enable a new mode. Test the original region, slot and TX state after a scan across EU_868, EU_866 and EU_N_868 and after an interrupted scan.

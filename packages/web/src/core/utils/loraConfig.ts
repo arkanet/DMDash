@@ -1,6 +1,12 @@
 import { Protobuf } from "@meshtastic/core";
 
+const R = Protobuf.Config.Config_LoRaConfig_RegionCode;
+const P = Protobuf.Config.Config_LoRaConfig_ModemPreset;
+
 type RegionPlan = {
+  padding?: number;
+  spacing?: number;
+  defaultSlot?: number;
   freqStart: number;
   freqEnd: number;
 };
@@ -32,6 +38,14 @@ type LoraConfigDraftLike = {
 };
 
 const PRESET_BANDWIDTH_MHZ: Record<number, number> = {
+  [P.LONG_TURBO]: 0.5,
+  [P.MEDIUM_TURBO]: 0.5,
+  [P.LITE_FAST]: 0.125,
+  [P.LITE_SLOW]: 0.125,
+  [P.NARROW_FAST]: 0.0625,
+  [P.NARROW_SLOW]: 0.0625,
+  [P.TINY_FAST]: 0.0156,
+  [P.TINY_SLOW]: 0.0156,
   [Protobuf.Config.Config_LoRaConfig_ModemPreset.SHORT_TURBO]: 0.5,
   [Protobuf.Config.Config_LoRaConfig_ModemPreset.SHORT_FAST]: 0.25,
   [Protobuf.Config.Config_LoRaConfig_ModemPreset.SHORT_SLOW]: 0.25,
@@ -44,6 +58,20 @@ const PRESET_BANDWIDTH_MHZ: Record<number, number> = {
 };
 
 const REGION_PLANS: Partial<Record<number, RegionPlan>> = {
+  [R.EU_866]: { freqStart: 865.6, freqEnd: 867.6, padding: 0.0375, spacing: 0.4 },
+  [R.EU_N_868]: { freqStart: 869.4, freqEnd: 869.65, padding: 0.0104, defaultSlot: 1 },
+  [R.ITU1_2M]: { freqStart: 144, freqEnd: 146, padding: 0.0022, defaultSlot: 26 },
+  [R.ITU2_2M]: { freqStart: 144, freqEnd: 148, padding: 0.0022, defaultSlot: 51 },
+  [R.ITU3_2M]: { freqStart: 144, freqEnd: 148, padding: 0.0022, defaultSlot: 33 },
+  [R.ITU1_70CM]: { freqStart: 430, freqEnd: 440, padding: 0.01875, defaultSlot: 37 },
+  [R.ITU2_70CM]: { freqStart: 420, freqEnd: 450, padding: 0.01875, defaultSlot: 137 },
+  [R.ITU3_70CM]: { freqStart: 430, freqEnd: 440, padding: 0.01875, defaultSlot: 37 },
+  [R.ITU2_125CM]: { freqStart: 220, freqEnd: 225, padding: 0.01875, defaultSlot: 37 },
+  [R.ANZ_433]: { freqStart: 433.05, freqEnd: 434.79 },
+  [R.KZ_433]: { freqStart: 433.075, freqEnd: 434.775 },
+  [R.KZ_863]: { freqStart: 863, freqEnd: 868 },
+  [R.NP_865]: { freqStart: 865, freqEnd: 868 },
+  [R.BR_902]: { freqStart: 902, freqEnd: 907.5 },
   [Protobuf.Config.Config_LoRaConfig_RegionCode.UNSET]: { freqStart: 902.0, freqEnd: 928.0 },
   [Protobuf.Config.Config_LoRaConfig_RegionCode.US]: { freqStart: 902.0, freqEnd: 928.0 },
   [Protobuf.Config.Config_LoRaConfig_RegionCode.EU_433]: { freqStart: 433.0, freqEnd: 434.0 },
@@ -105,6 +133,22 @@ function coerceLoraNumber(value: number | string | undefined, fallback: number):
 
 export function getLoraPresetName(preset: Protobuf.Config.Config_LoRaConfig_ModemPreset): string {
   switch (preset) {
+    case P.LONG_TURBO:
+      return "LongTurbo";
+    case P.MEDIUM_TURBO:
+      return "MediumTurbo";
+    case P.NARROW_FAST:
+      return "NarrowFast";
+    case P.NARROW_SLOW:
+      return "NarrowSlow";
+    case P.LITE_FAST:
+      return "LiteFast";
+    case P.LITE_SLOW:
+      return "LiteSlow";
+    case P.TINY_FAST:
+      return "TinyFast";
+    case P.TINY_SLOW:
+      return "TinySlow";
     case Protobuf.Config.Config_LoRaConfig_ModemPreset.SHORT_TURBO:
       return "ShortTurbo";
     case Protobuf.Config.Config_LoRaConfig_ModemPreset.SHORT_FAST:
@@ -173,6 +217,10 @@ export function getLoraBandwidthMHz(config: LoraConfigLike): number {
   }
 }
 
+function slotWidth(plan: RegionPlan, bandwidth: number) {
+  return bandwidth + 2 * (plan.padding ?? 0) + (plan.spacing ?? 0);
+}
+
 export function getLoraNumChannels(config: LoraConfigLike): number {
   const regionPlan = getLoraRegionPlan(config.region);
   const bandwidthMHz = getLoraBandwidthMHz(config);
@@ -181,6 +229,12 @@ export function getLoraNumChannels(config: LoraConfigLike): number {
     return 0;
   }
 
+  if (regionPlan.padding) {
+    return Math.round(
+      (regionPlan.freqEnd - regionPlan.freqStart + (regionPlan.spacing ?? 0)) /
+        slotWidth(regionPlan, bandwidthMHz),
+    );
+  }
   return Math.floor((regionPlan.freqEnd - regionPlan.freqStart) / bandwidthMHz);
 }
 
@@ -212,6 +266,8 @@ export function getDisplayedLoraChannelNum(
     return 0;
   }
 
+  const defaultSlot = getLoraRegionPlan(config.region)?.defaultSlot;
+  if (defaultSlot && defaultSlot <= numChannels) return defaultSlot;
   const resolvedPrimaryChannelName = getLoraPrimaryChannelName(config, primaryChannelName);
   return (djb2Hash(resolvedPrimaryChannelName) % numChannels) + 1;
 }
@@ -235,7 +291,8 @@ export function getDisplayedLoraOverrideFrequency(
   return roundFrequency(
     regionPlan.freqStart +
       bandwidthMHz / 2 +
-      (channelNum - 1) * bandwidthMHz +
+      (regionPlan.padding ?? 0) +
+      (channelNum - 1) * slotWidth(regionPlan, bandwidthMHz) +
       config.frequencyOffset,
   );
 }

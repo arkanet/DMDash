@@ -2312,7 +2312,26 @@ message FromRadio {
      * encoding state as magic-string prefixes inside ClientNotification.
      */
     LockdownStatus lockdown_status = 18;
+
+    // Optional region capabilities delivered during want_config since 2.8.
+    LoRaRegionPresetMap region_presets = 19;
   }
+}
+
+message LoRaPresetGroup {
+  repeated Config.LoRaConfig.ModemPreset presets = 1;
+  Config.LoRaConfig.ModemPreset default_preset = 2;
+  bool licensed_only = 3;
+}
+
+message LoRaRegionPresets {
+  Config.LoRaConfig.RegionCode region = 1;
+  uint32 group_index = 2;
+}
+
+message LoRaRegionPresetMap {
+  repeated LoRaPresetGroup groups = 1;
+  repeated LoRaRegionPresets region_groups = 2;
 }
 
 /*

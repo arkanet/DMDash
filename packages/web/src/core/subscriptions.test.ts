@@ -1,3 +1,4 @@
+import { fromBinary } from "@bufbuild/protobuf";
 import { MessageState, MessageType, useMessageStore } from "@core/stores";
 import { Protobuf, Types } from "@meshtastic/core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -612,6 +613,36 @@ describe("subscribeAll message status updates", () => {
     expect(device.setDialogOpen).toHaveBeenCalledWith("refreshKeys", false);
     expect(device.setRefreshKeysNodeNum).toHaveBeenCalledWith(undefined);
     expect(device.addMetadata).toHaveBeenCalledWith(123, { firmwareVersion: "2.7.21" });
+  });
+
+  it("decodes the optional FromRadio field 19 and ignores a retired link", () => {
+    const device = { ...createSubscriptionDevice(9021), setRegionPresets: vi.fn() };
+    const events = createConnectionEvents();
+    let current = true;
+    subscribeAll(
+      device as never,
+      { events } as never,
+      useMessageStore.getState().addMessageStore(9021),
+      createSubscriptionNodeDB() as never,
+      () => current,
+    );
+    // Group zero with LONG_FAST and MEDIUM_TURBO, region US.
+    const packet = fromBinary(
+      Protobuf.Mesh.FromRadioSchema,
+      Uint8Array.of(0x9a, 1, 10, 10, 4, 10, 2, 0, 16, 18, 2, 8, 1),
+    );
+    events.onFromRadio.dispatch(packet);
+    expect(device.setRegionPresets).toHaveBeenCalledWith(
+      expect.objectContaining({
+        groups: [expect.objectContaining({ presets: [0, 16] })],
+        regionGroups: [expect.objectContaining({ region: 1, groupIndex: 0 })],
+      }),
+    );
+    current = false;
+    events.onFromRadio.dispatch(packet);
+    events.onDeviceMetadataPacket.dispatch({ from: 0, data: { firmwareVersion: "2.8.0" } });
+    expect(device.setRegionPresets).toHaveBeenCalledTimes(1);
+    expect(device.addMetadata).not.toHaveBeenCalled();
   });
 
   it("stores device UI config packets", () => {

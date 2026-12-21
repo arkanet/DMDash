@@ -1,3 +1,4 @@
+import { messageTimestamp } from "@core/utils/messageTime";
 import { featureFlags } from "@core/services/featureFlags";
 import type {
   ChannelId,
@@ -65,6 +66,8 @@ function mergeStoredMessage(existing: Message | undefined, incoming: Message): M
 
   return {
     ...incoming,
+    // Duplicate deliveries must not move a message to the time of reconnection.
+    date: messageTimestamp(existing.date) ?? incoming.date,
     state:
       isPendingMessageState(incoming.state) && !isPendingMessageState(existing.state)
         ? existing.state

@@ -1,3 +1,4 @@
+import { messageTimestamp } from "@core/utils/messageTime";
 import { MessageItem } from "@components/PageComponents/Messages/MessageItem.tsx";
 import { Separator } from "@components/UI/Separator";
 import { Skeleton } from "@components/UI/Skeleton.tsx";
@@ -17,7 +18,7 @@ export interface ChannelChatProps {
 }
 
 function toTs(d: Message["date"]): number {
-  return typeof d === "number" ? d : Date.parse(String(d));
+  return messageTimestamp(d) ?? 0;
 }
 
 function startOfLocalDay(ts: number): number {
@@ -32,7 +33,8 @@ function formatDateLabelFromDayKey(
   fmt: Intl.DateTimeFormat,
 ): string {
   const todayKey = startOfLocalDay(Date.now());
-  const yestKey = todayKey - 24 * 60 * 60 * 1000;
+  const yesterday = new Date(todayKey);
+  const yestKey = yesterday.setDate(yesterday.getDate() - 1);
 
   if (dayKey === todayKey) {
     return t("unit.day.today");
@@ -54,14 +56,14 @@ function groupMessagesByDay(
 
   for (const msg of messages) {
     const ts = toTs(msg.date);
-    const dayKey = startOfLocalDay(ts);
+    const dayKey = ts ? startOfLocalDay(ts) : 0;
     const last = out[out.length - 1];
     if (last && last.dayKey === dayKey) {
       last.items.push(msg);
     } else {
       out.push({
         dayKey,
-        label: formatDateLabelFromDayKey(dayKey, t, fmt),
+        label: dayKey ? formatDateLabelFromDayKey(dayKey, t, fmt) : t("unit.day.unknown"),
         items: [msg],
       });
     }

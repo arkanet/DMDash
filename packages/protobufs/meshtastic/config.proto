@@ -965,6 +965,10 @@ message Config {
        * ITU Region 3 Amateur Radio 2m band (144-148 MHz)
        */
       ITU3_2M = 33;
+      ITU1_70CM = 34;
+      ITU2_70CM = 35;
+      ITU3_70CM = 36;
+      ITU2_125CM = 37;
     }
 
     /*
@@ -1055,6 +1059,9 @@ message Config {
        * Comparable link budget and data rate to LONG_FAST.
        */
       NARROW_SLOW = 13;
+      TINY_FAST = 14;
+      TINY_SLOW = 15;
+      MEDIUM_TURBO = 16;
     }
 
     enum FEM_LNA_Mode {

@@ -350,6 +350,19 @@ describe("DeviceStore – metadata, dialogs, unread counts, message draft", () =
     vi.clearAllMocks();
   });
 
+  it("clears local firmware and region profiles when replacing a connection", async () => {
+    const { useDeviceStore } = await freshStore(false);
+    const device = useDeviceStore.getState().addDevice(1);
+    device.addConnection({} as never);
+    device.addMetadata(0, create(Protobuf.Mesh.DeviceMetadataSchema, { firmwareVersion: "2.8.3" }));
+    device.setRegionPresets(create(Protobuf.Mesh.LoRaRegionPresetMapSchema));
+    const current = () => useDeviceStore.getState().devices.get(1)!;
+    expect(current().regionPresets).toBeDefined();
+    device.addConnection({} as never);
+    expect(current().metadata.get(0)).toBeUndefined();
+    expect(current().regionPresets).toBeUndefined();
+  });
+
   it("addMetadata stores by node id", async () => {
     const { useDeviceStore } = await freshStore(false);
     const state = useDeviceStore.getState();

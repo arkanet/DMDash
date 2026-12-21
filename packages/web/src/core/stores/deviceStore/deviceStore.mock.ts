@@ -77,6 +77,7 @@ export const mockDeviceStore: Device = {
   addConnection: vi.fn(),
   addTraceRoute: vi.fn(),
   addMetadata: vi.fn(),
+  setRegionPresets: vi.fn(),
   setDialogOpen: vi.fn(),
   getDialogOpen: vi.fn().mockReturnValue(false),
   setRefreshKeysNodeNum: vi.fn(),

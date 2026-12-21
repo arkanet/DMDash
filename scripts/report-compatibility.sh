@@ -90,11 +90,9 @@ EOF
     fi
   done < <(list_upstreams)
 
-  cat <<'EOF'
-
-## Protocol Guardrails
-
-EOF
+  printf '\n'
+  node "${SCRIPT_DIR}/report-lora-presets.mjs"
+  printf '\n## Protocol Guardrails\n\n'
 
   local firmware_gitmodules
   local protobuf_url
