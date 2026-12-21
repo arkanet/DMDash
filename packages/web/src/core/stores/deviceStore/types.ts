@@ -29,6 +29,7 @@ type DialogVariant = keyof Dialogs;
 
 type Page = "dashboard" | "messages" | "map" | "settings" | "channels" | "nodes";
 
+export type FactoryResetKind = "factoryResetConfig" | "factoryResetDevice";
 export type ConnectionId = number;
 export type ConnectionType = "http" | "tcp" | "bluetooth" | "serial";
 export type BluetoothTransportMode = "web" | "native";
@@ -54,7 +55,7 @@ export type Connection = {
   error?: string;
   meshDeviceId?: number;
   expectedReconnectUntil?: number;
-  expectedReconnectReason?: "device-reboot";
+  expectedReconnectReason?: "device-reboot" | FactoryResetKind;
 } & NewConnection;
 
 export type NewConnection =
